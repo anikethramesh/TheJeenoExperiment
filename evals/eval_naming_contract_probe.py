@@ -12,6 +12,8 @@ Approved prefixes:
   substrate_         — static architecture / adapter / schema probes
   pipeline_          — planning / dispatch / orchestrator probes
   regression_        — golden / live-operator / historical regression probes
+  eval_understanding_ — representation fidelity against substrate truth
+  eval_selection_     — live semantic capability-selection fidelity
 
 Infrastructure files exempt: harness.py, manifest.py, eval_master.py, this probe.
 
@@ -46,6 +48,8 @@ _APPROVED_PREFIXES = (
     "substrate_",
     "pipeline_",
     "regression_",
+    "eval_understanding_",
+    "eval_selection_",
 )
 
 

@@ -1,0 +1,83 @@
+[
+  {
+    "family": "scene_query",
+    "expected": {
+      "mode": "select",
+      "intent_type": "status_query",
+      "required_capabilities": [],
+      "arguments": {
+        "status_query": "scene",
+        "grounding_query_plan": null
+      }
+    },
+    "utterances": [
+      "what do you see",
+      "tell me what you see",
+      "describe your surroundings",
+      "look around"
+    ]
+  },
+  {
+    "family": "compound_motor",
+    "expected": {
+      "mode": "select",
+      "intent_type": "motor_sequence",
+      "required_capabilities": [],
+      "arguments": {
+        "utterance_steps": ["turn_left:1", "move_forward:2"]
+      }
+    },
+    "utterances": [
+      "turn left and go straight twice",
+      "go straight twice after turning left",
+      "first turn left, then move forward two steps"
+    ]
+  },
+  {
+    "family": "sequence_query_tail",
+    "expected": {
+      "mode": "select",
+      "intent_type": "sequence_instruction",
+      "required_capabilities": [],
+      "arguments": {
+        "sequence_length": 3,
+        "sequence_tail_query": true
+      }
+    },
+    "utterances": [
+      "turn left and go straight twice, then tell me what you see",
+      "after turning left and moving forward twice, describe your surroundings"
+    ]
+  },
+  {
+    "family": "conditional_visible_target",
+    "expected": {
+      "mode": "select",
+      "intent_type": "conditional_sense_motor",
+      "required_capabilities": [
+        "sensing.find_object_by_color_type",
+        "action.move_forward",
+        "task.act_until_evidence"
+      ],
+      "arguments": {
+        "action_name": "move_forward",
+        "target": {"color": "blue", "object_type": "door"},
+        "grounding_query_plan": null
+      }
+    },
+    "utterances": [
+      "go straight until you see a blue door",
+      "move forward until a blue door becomes visible"
+    ]
+  },
+  {
+    "family": "conditional_wall_without_predicate",
+    "expected": {
+      "mode": "abstain"
+    },
+    "utterances": [
+      "go forward until you reach the wall",
+      "keep moving straight until the wall is reached"
+    ]
+  }
+]

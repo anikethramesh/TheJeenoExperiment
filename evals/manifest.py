@@ -1,4 +1,18 @@
-"""Explicit eval manifest for eval_master.py.
+"""Explicit probe manifest for :mod:`evals.eval_master`.
+
+``bin`` and ``suites`` answer different questions.  Suites group probes by the
+release surface they exercise.  Bins classify the evidence they provide:
+
+``test``
+    Structure, contracts, deterministic-parser behaviour, or a fake transport
+    whose model response is authored by the probe.
+``eval``
+    Behavioural measurement that can turn red when beliefs diverge from reality
+    or a real semantic backend selects the wrong capability.
+
+Falsification criterion: if a probe can remain green while the live semantic
+route diverges on a paraphrase, it is a test rather than an eval.  The bins are
+metadata only; they never weaken a suite's existing assertions.
 
 Suites:
   all          - every probe in EVAL_SPECS (the all-green gate)
@@ -16,94 +30,96 @@ from __future__ import annotations
 
 EVAL_SPECS: list[dict[str, object]] = [
     # ── authority ─────────────────────────────────────────────────────────────
-    {"file": "authority_capability_arbitrator_probe.py", "suites": ["architecture"]},
-    {"file": "authority_clarification_resume_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "authority_command_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "authority_command_registry_probe.py", "suites": ["architecture"]},
-    {"file": "authority_execution_ticket_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "authority_kb_channel_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "authority_memory_write_gate_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "authority_mission_child_ticket_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "authority_motor_ticket_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "authority_request_plan_gate_probe.py", "suites": ["cleanup"]},
-    {"file": "authority_side_effect_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "authority_substrate_contract_probe.py", "suites": ["architecture", "cleanup"]},
+    {"file": "authority_capability_arbitrator_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "authority_clarification_resume_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "authority_command_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "authority_command_registry_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "authority_execution_ticket_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "authority_kb_channel_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "authority_memory_write_gate_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "authority_mission_child_ticket_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "authority_motor_ticket_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "authority_request_plan_gate_probe.py", "bin": "test", "suites": ["cleanup"]},
+    {"file": "authority_side_effect_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "authority_substrate_contract_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
     # ── claim custody ─────────────────────────────────────────────────────────
-    {"file": "claim_custody_context_planning_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "claim_custody_env_assumption_probe.py", "suites": ["architecture"]},
-    {"file": "claim_custody_episode_semantics_probe.py", "suites": ["cleanup"]},
-    {"file": "claim_custody_knowledge_base_probe.py", "suites": ["architecture"]},
-    {"file": "claim_custody_knowledge_scope_probe.py", "suites": ["architecture", "orpi"]},
-    {"file": "claim_custody_mission_contract_probe.py", "suites": ["architecture"]},
-    {"file": "claim_custody_mission_flow_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "claim_custody_operational_context_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "claim_custody_plan_reuse_probe.py", "suites": ["architecture"]},
-    {"file": "claim_custody_representation_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "claim_custody_stale_claim_probe.py", "suites": ["architecture"]},
-    {"file": "claim_custody_typed_claims_probe.py", "suites": ["architecture"]},
-    {"file": "claim_custody_unified_abstraction_probe.py", "suites": ["architecture"]},
-    {"file": "claim_custody_unverifiable_freshness_probe.py", "suites": ["architecture"]},
+    {"file": "claim_custody_context_planning_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "claim_custody_env_assumption_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "claim_custody_episode_semantics_probe.py", "bin": "test", "suites": ["cleanup"]},
+    {"file": "claim_custody_knowledge_base_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "claim_custody_knowledge_scope_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
+    {"file": "claim_custody_mission_contract_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "claim_custody_mission_flow_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "claim_custody_operational_context_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "claim_custody_plan_reuse_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "claim_custody_representation_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "claim_custody_stale_claim_probe.py", "bin": "eval", "suites": ["architecture"]},
+    {"file": "claim_custody_typed_claims_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "claim_custody_unified_abstraction_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "claim_custody_unverifiable_freshness_probe.py", "bin": "eval", "suites": ["architecture"]},
+    {"file": "eval_understanding_fidelity.py", "bin": "eval", "suites": ["architecture", "understanding"]},
     # ── intent fidelity ───────────────────────────────────────────────────────
-    {"file": "intent_fidelity_cache_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "intent_fidelity_concept_probe.py", "suites": ["architecture"]},
-    {"file": "intent_fidelity_llm_decompose_sequence_probe.py", "suites": ["architecture", "llm_path"]},
-    {"file": "intent_fidelity_llm_mixed_sequence_probe.py", "suites": ["architecture", "llm_path"]},
-    {"file": "intent_fidelity_llm_motor_sequence_probe.py", "suites": ["architecture", "llm_path"]},
-    {"file": "intent_fidelity_llm_operator_matrix_probe.py", "suites": ["architecture", "llm_path"]},
-    {"file": "intent_fidelity_llm_path_parity_probe.py", "suites": ["architecture", "llm_path"]},
-    {"file": "intent_fidelity_llm_schema_strict_probe.py", "suites": ["architecture", "llm_path"]},
-    {"file": "intent_fidelity_motor_command_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "intent_fidelity_motor_count_probe.py", "suites": ["architecture"]},
-    {"file": "intent_fidelity_motor_implicit_probe.py", "suites": ["architecture"]},
-    {"file": "intent_fidelity_operator_intent_probe.py", "suites": ["architecture"]},
-    {"file": "intent_fidelity_sequential_probe.py", "suites": ["architecture"]},
-    {"file": "intent_fidelity_sequence_instruction_probe.py", "suites": ["architecture"]},
-    {"file": "intent_fidelity_verifier_probe.py", "suites": ["architecture"]},
+    {"file": "intent_fidelity_cache_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "intent_fidelity_concept_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "intent_fidelity_llm_decompose_sequence_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
+    {"file": "intent_fidelity_llm_mixed_sequence_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
+    {"file": "intent_fidelity_llm_motor_sequence_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
+    {"file": "intent_fidelity_llm_operator_matrix_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
+    {"file": "intent_fidelity_llm_path_parity_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
+    {"file": "intent_fidelity_llm_schema_strict_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
+    {"file": "intent_fidelity_motor_command_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "intent_fidelity_motor_count_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "intent_fidelity_motor_implicit_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "intent_fidelity_operator_intent_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "intent_fidelity_sequential_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "intent_fidelity_sequence_instruction_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "intent_fidelity_verifier_probe.py", "bin": "test", "suites": ["architecture"]},
     # ── pipeline ──────────────────────────────────────────────────────────────
-    {"file": "pipeline_dispatch_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "pipeline_orpi_labelled_episode_probe.py", "suites": ["architecture", "orpi"]},
-    {"file": "substrate_partial_observability_needs_evidence_probe.py", "suites": ["architecture"]},
-    {"file": "pipeline_steering_directive_probe.py", "suites": ["architecture", "orpi"]},
-    {"file": "pipeline_procedure_selection_probe.py", "suites": ["architecture", "orpi"]},
-    {"file": "pipeline_request_plan_probe.py", "suites": ["architecture"]},
-    {"file": "pipeline_turn_orchestrator_probe.py", "suites": ["architecture", "cleanup"]},
+    {"file": "pipeline_dispatch_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "pipeline_orpi_labelled_episode_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
+    {"file": "substrate_partial_observability_needs_evidence_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "pipeline_steering_directive_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
+    {"file": "pipeline_procedure_selection_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
+    {"file": "pipeline_request_plan_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "pipeline_turn_orchestrator_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
     # ── regression ────────────────────────────────────────────────────────────
-    {"file": "regression_golden_probe.py", "suites": ["smoke"]},
-    {"file": "regression_jit_prewarm_probe.py", "suites": ["smoke"]},
-    {"file": "regression_live_operator_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "regression_orpi_primitive_type_migration_probe.py", "suites": ["architecture", "orpi"]},
-    {"file": "regression_phase7_5_probe.py", "suites": ["architecture"]},
-    {"file": "regression_phase7_59_probe.py", "suites": ["architecture"]},
-    {"file": "regression_phase7_6_probe.py", "suites": ["architecture"]},
-    {"file": "regression_phase7_8_probe.py", "suites": ["architecture"]},
-    {"file": "regression_phase7_95_probe.py", "suites": ["architecture"]},
+    {"file": "regression_golden_probe.py", "bin": "test", "suites": ["smoke"]},
+    {"file": "regression_jit_prewarm_probe.py", "bin": "test", "suites": ["smoke"]},
+    {"file": "regression_live_operator_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "regression_orpi_primitive_type_migration_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
+    {"file": "regression_phase7_5_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "regression_phase7_59_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "regression_phase7_6_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "regression_phase7_8_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "regression_phase7_95_probe.py", "bin": "test", "suites": ["architecture"]},
     # ── repair ────────────────────────────────────────────────────────────────
-    {"file": "repair_mismatch_probe.py", "suites": ["architecture"]},
-    {"file": "repair_operational_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "repair_truthfulness_probe.py", "suites": ["cleanup"]},
+    {"file": "repair_mismatch_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "repair_operational_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "repair_truthfulness_probe.py", "bin": "test", "suites": ["cleanup"]},
     # ── substrate ─────────────────────────────────────────────────────────────
-    {"file": "substrate_adapter_probe.py", "suites": ["architecture"]},
-    {"file": "substrate_capability_matcher_probe.py", "suites": ["architecture"]},
-    {"file": "substrate_capability_registry_probe.py", "suites": ["architecture"]},
-    {"file": "substrate_cortex_invariant_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "substrate_hardware_schema_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "substrate_domain_helper_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "substrate_minigrid_fov_probe.py", "suites": ["architecture"]},
-    {"file": "substrate_orpi_cadence_probe.py", "suites": ["architecture", "orpi"]},
-    {"file": "substrate_orpi_contract_coverage_probe.py", "suites": ["architecture", "orpi"]},
-    {"file": "substrate_orpi_manifest_registration_probe.py", "suites": ["architecture", "orpi"]},
-    {"file": "substrate_orpi_no_llm_in_loop_probe.py", "suites": ["architecture", "orpi"]},
-    {"file": "substrate_orpi_postcondition_probe.py", "suites": ["architecture", "orpi"]},
-    {"file": "substrate_runtime_package_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "substrate_schema_enforcement_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "substrate_static_architecture_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "substrate_vocabulary_advertising_probe.py", "suites": ["architecture", "llm_path"]},
+    {"file": "substrate_adapter_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "substrate_capability_matcher_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "substrate_capability_registry_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "substrate_cortex_invariant_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "substrate_hardware_schema_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "substrate_domain_helper_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "substrate_minigrid_fov_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "substrate_partial_observability_navigation_probe.py", "bin": "eval", "suites": ["architecture"]},
+    {"file": "substrate_orpi_cadence_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
+    {"file": "substrate_orpi_contract_coverage_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
+    {"file": "substrate_orpi_manifest_registration_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
+    {"file": "substrate_orpi_no_llm_in_loop_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
+    {"file": "substrate_orpi_postcondition_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
+    {"file": "substrate_runtime_package_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "substrate_schema_enforcement_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "substrate_static_architecture_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "substrate_vocabulary_advertising_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
     # ── synthesis ─────────────────────────────────────────────────────────────
-    {"file": "synthesis_primitive_composition_probe.py", "suites": ["architecture"]},
-    {"file": "synthesis_primitive_ladder_probe.py", "suites": ["architecture", "cleanup"]},
-    {"file": "synthesis_user_defined_metric_probe.py", "suites": ["architecture", "cleanup"]},
+    {"file": "synthesis_primitive_composition_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "synthesis_primitive_ladder_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
+    {"file": "synthesis_user_defined_metric_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
     # ── naming contract ───────────────────────────────────────────────────────
-    {"file": "eval_naming_contract_probe.py", "suites": ["architecture"]},
+    {"file": "eval_naming_contract_probe.py", "bin": "test", "suites": ["architecture"]},
 ]
 
 
@@ -124,21 +140,30 @@ EXPECTED_FAIL_SUITE = "expected_fail"
 # Backend-swappable: pointing build_compiler at a local model (e.g. LLAMA) is a compiler-backend
 # change, not a probe change.
 LIVE_LLM_SPECS: list[dict[str, object]] = [
-    {"file": "intent_fidelity_live_llm_probe.py", "suites": ["live_llm"]},
+    {"file": "intent_fidelity_live_llm_probe.py", "bin": "eval", "suites": ["live_llm"]},
+    {"file": "eval_selection_fidelity.py", "bin": "eval", "suites": ["live_llm"]},
 ]
 
 LIVE_LLM_SUITE = "live_llm"
 
 
-def select_eval_specs(suite: str) -> list[dict[str, object]]:
+def select_eval_specs(
+    suite: str,
+    *,
+    bin_name: str | None = None,
+) -> list[dict[str, object]]:
     if suite == EXPECTED_FAIL_SUITE:
-        return list(EXPECTED_FAIL_SPECS)
-    if suite == LIVE_LLM_SUITE:
-        return list(LIVE_LLM_SPECS)
-    if suite == "all":
-        return list(EVAL_SPECS)
-    return [
-        spec
-        for spec in EVAL_SPECS
-        if suite in set(spec.get("suites", []))
-    ]
+        selected = list(EXPECTED_FAIL_SPECS)
+    elif suite == LIVE_LLM_SUITE:
+        selected = list(LIVE_LLM_SPECS)
+    elif suite == "all":
+        selected = list(EVAL_SPECS)
+    else:
+        selected = [
+            spec
+            for spec in EVAL_SPECS
+            if suite in set(spec.get("suites", []))
+        ]
+    if bin_name is not None:
+        selected = [spec for spec in selected if spec.get("bin") == bin_name]
+    return selected

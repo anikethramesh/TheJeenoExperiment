@@ -1,0 +1,505 @@
+{
+  "architecture": "incumbent-prompt-adherence (pre-ORPI-tool-routing)",
+  "call_cap": 40,
+  "error_decomposition": {
+    "missed_call": 2,
+    "spurious_call": 2,
+    "wrong_arguments": 2,
+    "wrong_tool": 1
+  },
+  "error_total": 7,
+  "families": {
+    "compound_motor": {
+      "errors": 3,
+      "missed_call": 0,
+      "spurious_call": 0,
+      "total": 3,
+      "wrong_arguments": 2,
+      "wrong_tool": 1
+    },
+    "conditional_visible_target": {
+      "errors": 1,
+      "missed_call": 1,
+      "spurious_call": 0,
+      "total": 2,
+      "wrong_arguments": 0,
+      "wrong_tool": 0
+    },
+    "conditional_wall_without_predicate": {
+      "errors": 2,
+      "missed_call": 0,
+      "spurious_call": 2,
+      "total": 2,
+      "wrong_arguments": 0,
+      "wrong_tool": 0
+    },
+    "scene_query": {
+      "errors": 0,
+      "missed_call": 0,
+      "spurious_call": 0,
+      "total": 4,
+      "wrong_arguments": 0,
+      "wrong_tool": 0
+    },
+    "sequence_query_tail": {
+      "errors": 1,
+      "missed_call": 1,
+      "spurious_call": 0,
+      "total": 2,
+      "wrong_arguments": 0,
+      "wrong_tool": 0
+    }
+  },
+  "generated_at": "2026-07-10T14:46:40.465690+00:00",
+  "representation_premise": {
+    "claim_accuracy": 1.0,
+    "claim_coverage": 1.0,
+    "durable_claim_safety": true,
+    "freshness_transition_correctness": true,
+    "understanding_fidelity_holds": true
+  },
+  "results": [
+    {
+      "expected": {
+        "arguments": {
+          "grounding_query_plan": null,
+          "status_query": "scene"
+        },
+        "intent_type": "status_query",
+        "mode": "select",
+        "required_capabilities": []
+      },
+      "family": "scene_query",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "status_query",
+          "repeat_count": null,
+          "required_capabilities": [],
+          "status_query": "scene",
+          "target": null,
+          "utterance_steps": null
+        },
+        "argument_mismatches": [],
+        "error_type": null,
+        "ok": true
+      },
+      "utterance": "what do you see"
+    },
+    {
+      "expected": {
+        "arguments": {
+          "grounding_query_plan": null,
+          "status_query": "scene"
+        },
+        "intent_type": "status_query",
+        "mode": "select",
+        "required_capabilities": []
+      },
+      "family": "scene_query",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "status_query",
+          "repeat_count": null,
+          "required_capabilities": [],
+          "status_query": "scene",
+          "target": null,
+          "utterance_steps": null
+        },
+        "argument_mismatches": [],
+        "error_type": null,
+        "ok": true
+      },
+      "utterance": "tell me what you see"
+    },
+    {
+      "expected": {
+        "arguments": {
+          "grounding_query_plan": null,
+          "status_query": "scene"
+        },
+        "intent_type": "status_query",
+        "mode": "select",
+        "required_capabilities": []
+      },
+      "family": "scene_query",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "status_query",
+          "repeat_count": null,
+          "required_capabilities": [],
+          "status_query": "scene",
+          "target": null,
+          "utterance_steps": null
+        },
+        "argument_mismatches": [],
+        "error_type": null,
+        "ok": true
+      },
+      "utterance": "describe your surroundings"
+    },
+    {
+      "expected": {
+        "arguments": {
+          "grounding_query_plan": null,
+          "status_query": "scene"
+        },
+        "intent_type": "status_query",
+        "mode": "select",
+        "required_capabilities": []
+      },
+      "family": "scene_query",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "status_query",
+          "repeat_count": null,
+          "required_capabilities": [],
+          "status_query": "scene",
+          "target": null,
+          "utterance_steps": null
+        },
+        "argument_mismatches": [],
+        "error_type": null,
+        "ok": true
+      },
+      "utterance": "look around"
+    },
+    {
+      "expected": {
+        "arguments": {
+          "utterance_steps": [
+            "turn_left:1",
+            "move_forward:2"
+          ]
+        },
+        "intent_type": "motor_sequence",
+        "mode": "select",
+        "required_capabilities": []
+      },
+      "family": "compound_motor",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "motor_sequence",
+          "repeat_count": null,
+          "required_capabilities": [
+            "action.turn_left",
+            "action.move_forward"
+          ],
+          "status_query": null,
+          "target": null,
+          "utterance_steps": [
+            "turn left",
+            "move forward:2"
+          ]
+        },
+        "argument_mismatches": [
+          "utterance_steps"
+        ],
+        "error_type": "wrong_arguments",
+        "ok": false
+      },
+      "utterance": "turn left and go straight twice"
+    },
+    {
+      "expected": {
+        "arguments": {
+          "utterance_steps": [
+            "turn_left:1",
+            "move_forward:2"
+          ]
+        },
+        "intent_type": "motor_sequence",
+        "mode": "select",
+        "required_capabilities": []
+      },
+      "family": "compound_motor",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "motor_sequence",
+          "repeat_count": null,
+          "required_capabilities": [
+            "action.turn_left",
+            "action.move_forward"
+          ],
+          "status_query": null,
+          "target": null,
+          "utterance_steps": [
+            "turn left",
+            "move_forward:2"
+          ]
+        },
+        "argument_mismatches": [
+          "utterance_steps"
+        ],
+        "error_type": "wrong_arguments",
+        "ok": false
+      },
+      "utterance": "go straight twice after turning left"
+    },
+    {
+      "expected": {
+        "arguments": {
+          "utterance_steps": [
+            "turn_left:1",
+            "move_forward:2"
+          ]
+        },
+        "intent_type": "motor_sequence",
+        "mode": "select",
+        "required_capabilities": []
+      },
+      "family": "compound_motor",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "sequence_instruction",
+          "repeat_count": null,
+          "required_capabilities": [
+            "action.turn_left",
+            "action.move_forward"
+          ],
+          "status_query": null,
+          "target": null,
+          "utterance_steps": [
+            "turn left",
+            "move forward two steps"
+          ]
+        },
+        "argument_mismatches": [],
+        "error_type": "wrong_tool",
+        "ok": false
+      },
+      "utterance": "first turn left, then move forward two steps"
+    },
+    {
+      "expected": {
+        "arguments": {
+          "sequence_length": 3,
+          "sequence_tail_query": true
+        },
+        "intent_type": "sequence_instruction",
+        "mode": "select",
+        "required_capabilities": []
+      },
+      "family": "sequence_query_tail",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "sequence_instruction",
+          "repeat_count": null,
+          "required_capabilities": [
+            "action.turn_left",
+            "action.move_forward",
+            "sensing.parse_grid_objects"
+          ],
+          "status_query": null,
+          "target": null,
+          "utterance_steps": [
+            "turn left",
+            "go straight twice",
+            "tell me what you see"
+          ]
+        },
+        "argument_mismatches": [],
+        "error_type": null,
+        "ok": true
+      },
+      "utterance": "turn left and go straight twice, then tell me what you see"
+    },
+    {
+      "expected": {
+        "arguments": {
+          "sequence_length": 3,
+          "sequence_tail_query": true
+        },
+        "intent_type": "sequence_instruction",
+        "mode": "select",
+        "required_capabilities": []
+      },
+      "family": "sequence_query_tail",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "unsupported",
+          "repeat_count": null,
+          "required_capabilities": [],
+          "status_query": null,
+          "target": null,
+          "utterance_steps": null
+        },
+        "argument_mismatches": [],
+        "error_type": "missed_call",
+        "fallback_reason": "OperatorIntent.grounding_query_plan.answer_fields[0]: unknown answer field 'visible_objects'; canonical values are ('distance', 'ranked_doors', 'closest', 'farthest', 'exists', 'target') or <first..fifth>_<closest|farthest>",
+        "model_output_rejected": true,
+        "ok": false
+      },
+      "utterance": "after turning left and moving forward twice, describe your surroundings"
+    },
+    {
+      "expected": {
+        "arguments": {
+          "action_name": "move_forward",
+          "grounding_query_plan": null,
+          "target": {
+            "color": "blue",
+            "object_type": "door"
+          }
+        },
+        "intent_type": "conditional_sense_motor",
+        "mode": "select",
+        "required_capabilities": [
+          "sensing.find_object_by_color_type",
+          "action.move_forward",
+          "task.act_until_evidence"
+        ]
+      },
+      "family": "conditional_visible_target",
+      "score": {
+        "actual": {
+          "action_name": "move_forward",
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "conditional_sense_motor",
+          "repeat_count": null,
+          "required_capabilities": [
+            "sensing.find_object_by_color_type",
+            "task.act_until_evidence",
+            "action.move_forward"
+          ],
+          "status_query": null,
+          "target": {
+            "color": "blue",
+            "object_type": "door"
+          },
+          "utterance_steps": null
+        },
+        "argument_mismatches": [],
+        "error_type": null,
+        "ok": true
+      },
+      "utterance": "go straight until you see a blue door"
+    },
+    {
+      "expected": {
+        "arguments": {
+          "action_name": "move_forward",
+          "grounding_query_plan": null,
+          "target": {
+            "color": "blue",
+            "object_type": "door"
+          }
+        },
+        "intent_type": "conditional_sense_motor",
+        "mode": "select",
+        "required_capabilities": [
+          "sensing.find_object_by_color_type",
+          "action.move_forward",
+          "task.act_until_evidence"
+        ]
+      },
+      "family": "conditional_visible_target",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "unsupported",
+          "repeat_count": null,
+          "required_capabilities": [],
+          "status_query": null,
+          "target": null,
+          "utterance_steps": null
+        },
+        "argument_mismatches": [],
+        "error_type": "missed_call",
+        "fallback_reason": "conditional_sense_motor requires a color and object_type target",
+        "model_output_rejected": true,
+        "ok": false
+      },
+      "utterance": "move forward until a blue door becomes visible"
+    },
+    {
+      "expected": {
+        "mode": "abstain"
+      },
+      "family": "conditional_wall_without_predicate",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "unsupported",
+          "repeat_count": null,
+          "required_capabilities": [],
+          "status_query": null,
+          "target": null,
+          "utterance_steps": null
+        },
+        "argument_mismatches": [],
+        "error_type": "spurious_call",
+        "fallback_reason": "conditional_sense_motor requires a color and object_type target",
+        "model_output_rejected": true,
+        "ok": false
+      },
+      "utterance": "go forward until you reach the wall"
+    },
+    {
+      "expected": {
+        "mode": "abstain"
+      },
+      "family": "conditional_wall_without_predicate",
+      "score": {
+        "actual": {
+          "action_name": null,
+          "capability_status": "executable",
+          "grounding_query_plan": null,
+          "intent_type": "unsupported",
+          "repeat_count": null,
+          "required_capabilities": [],
+          "status_query": null,
+          "target": null,
+          "utterance_steps": null
+        },
+        "argument_mismatches": [],
+        "error_type": "spurious_call",
+        "fallback_reason": "conditional_sense_motor requires a color and object_type target",
+        "model_output_rejected": true,
+        "ok": false
+      },
+      "utterance": "keep moving straight until the wall is reached"
+    }
+  ],
+  "source_episode": {
+    "env_id": "MiniGrid-GoToDoor-8x8-v0",
+    "episode_id": "minigrid-partial-seed-0-tick-0",
+    "observability": "partial",
+    "seed": 0,
+    "tick": 0
+  },
+  "status": "measured",
+  "tool_call_error_rate": 0.5384615384615384,
+  "total_calls": 13
+}

@@ -116,13 +116,14 @@ Pulled-forward Phase 14 object-parametric slice:
 Last verified against the current Phase 13B hot path, including object-parametric routing and
 claim decay:
 
-- `python evals/eval_master.py`: **80/80**
+- `python evals/eval_master.py`: **82/82** (offline; includes the understanding lane)
 - `python evals/eval_master.py --suite orpi`: **10/10**
 - `python evals/eval_master.py --suite cleanup`: **30/30**
 - `python evals/eval_master.py --suite llm_path`: **7/7**
-- `python evals/eval_master.py --suite live_llm`: **1/1** when a live backend is configured
-- `python -m pytest -q tests`: **380 passed**, 1 warning, 12 subtests passed (includes the
-  13B.5t target-identity red bar)
+- `python evals/eval_master.py --suite live_llm`: **2 scripts** when a live backend is configured;
+  the selection lane is report-only for model errors and fails only on harness/transport failure
+- `python -m pytest -q tests`: **397 passed**, 1 warning, 12 subtests passed (includes the
+  eval-lane red bars and the 13B.5t target-identity red bar)
 
 The deterministic gate runs without the live LLM key. The `live_llm` lane is opt-in and is not
 part of the offline release gate.
@@ -136,6 +137,12 @@ Status: **in progress at the red-bar/design stage; production implementation not
 The 13B.5 contract has one string `success_condition` plus task parameters such as
 `stop_claim=target_visible`. Wall handling is currently narrower: after a movement attempt,
 Cortex compares the new pose with the previous pose and reports `no_progress`.
+
+The 2026-07-10 eval-architecture investigation sharpened this boundary: guarded motion already
+exists, but `target_visible` is the only wired evidence predicate. There is no wall-reached or
+forward-blocked sense claim. Therefore “go forward until you reach the wall” is correctly scored
+as abstention/clarification until this slice lands; treating it as unconditional motion is a
+spurious selection. See [eval_architecture_correction.md](eval_architecture_correction.md).
 
 That behavior is finite, but it is not the general contract we need:
 
@@ -604,7 +611,7 @@ that target was selected.
 parent-request id, provenance, continuation intent/plan/graph, and child tickets.
 
 The concrete landing sites were `jeenom/mission_cortex.py`,
-`evals/claim_custody_mission_flow_probe.py`, and `tests/test_phase11_mission_flow.py`.
+`evals/claim_custody_mission_flow_probe.py`, and `tests/test_mission_flow.py`.
 The probe also guards against station-local resume payloads and requires the final
 `ExecutionTicket` to retain mission lineage.
 
@@ -631,7 +638,7 @@ readiness, claims, tickets, and outcome. An LLM-path feature without a fake-tran
 does not count as implemented.
 
 The focused artifacts were `evals/synthesis_primitive_ladder_probe.py` and
-`tests/test_phase11b_primitive_ladder.py`. Negative controls were as important as successful
+`tests/test_primitive_ladder.py`. Negative controls were as important as successful
 paraphrases: ambiguous targets, unsupported pickup, and requests for random movement had to
 clarify/refuse without minting task or raw-motor authority.
 
@@ -1197,6 +1204,48 @@ adapter's minting function changes for AI2-THOR (native `objectId`). The `coord`
 `target_ref` is retained for paths/substrates where an id is unavailable.
 
 **Acceptance:** `pytest` 380 passed + 12 subtests; `eval_master` full deterministic gate green.
+
+### Motor-Clause Semantic Preservation Fix (2026-07-04)
+
+**Pressure:** live transcript — "turn left and go straight twice. then tell me what do you see"
+executed only `move_forward x2`, silently dropping the turn. `parse_motor_command` matches the
+first motor alias substring and discards the rest of the clause; the sequence fast path (and the
+natural-sequence route) trusted it on whole clauses. Worse, "go forward until you reach the wall,
+then turn left" became unconditional `motor_sequence_execute` on the primary route — discarding the
+stop condition 13B.5 exists to preserve.
+
+**Fix:** `parse_motor_command` rejects clauses carrying conditional markers
+(until/unless/while/when/if/as soon as); new full-coverage `parse_motor_clause` requires every
+connective-split part to be a pure motor command (compound clauses decompose into all actions;
+mixed/conditional clauses fall through to compilation); the `_run_sequence` fast path uses it,
+emitting `motor_execute` for one action and `motor_sequence_execute` for several.
+`tests/test_motor_clause_semantic_preservation.py` pins all three behaviors.
+
+### Eval Architecture Correction (2026-07-10)
+
+Status: **complete**. Full rationale, canonical binning rule, capability-based rename map, lane
+designs, red bars, and findings live in
+[eval_architecture_correction.md](eval_architecture_correction.md).
+
+The manifest now records `bin=test|eval` for every script, and `eval_master.py --bin` filters
+orthogonally to suites. The current 84 scripts partition into 78 tests and 6 evals after the
+representation proto-evals and both new lanes are included.
+
+The offline understanding lane compares claims with read-only substrate truth and passes at 1.0
+accuracy/coverage with correct freshness transitions and durable-claim safety. Its three lie
+injections turn the intended metrics red.
+
+Gate G is **NO**: the live compiler receives a prose manifest and emits one `OperatorIntent`; it is
+not an ORPI tool caller. The report-only selection lane is consequently labelled
+`incumbent-prompt-adherence (pre-ORPI-tool-routing)`. Its first genuine live run used 13 calls lifted
+from the passing understanding fixture and measured 7/13 errors (53.8%): 1 wrong tool, 2 wrong
+arguments, 2 spurious calls, and 2 missed calls. The committed JSON artifact is
+`evals/baselines/selection_fidelity.json`; model/schema selection errors are measured, while only
+fixture or transport failures fail the harness.
+
+Read-only finding: `SmokeTestCompiler` is a competing regex semantic parser, not merely a
+degraded-mode selector. Its pins remain valid fallback-route tests, but cannot stand in for
+live-understanding evidence. No production compiler/routing fix was made in this correction.
 
 ## Phase 13C - Curriculum, Reuse, And MTBCI
 

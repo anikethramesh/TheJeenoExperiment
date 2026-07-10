@@ -310,11 +310,21 @@ def _looks_like_object_task(
     return any(re.search(rf"\b{re.escape(term)}\b", normalized) for term in object_terms)
 
 
+# Evidence-conditional markers: a clause carrying one of these is a stop-condition
+# mission (13B.5 territory), never a bare motor command. Matching only the motor verb
+# would silently discard the condition and actuate unconditionally.
+_CONDITIONAL_MARKERS = re.compile(
+    r"\b(?:until|unless|while|when|if|as\s+soon\s+as)\b"
+)
+
+
 def parse_motor_command(
     normalized: str,
     object_terms: tuple[str, ...] = _MOTOR_TASK_OBJECT_TERMS,
 ) -> tuple[str, int] | None:
     """Return (action_name, count) if the utterance is a direct motor command, else None."""
+    if _CONDITIONAL_MARKERS.search(normalized):
+        return None
     for action_name, pattern in _MOTOR_ACTION_ALIASES.items():
         if pattern.search(normalized):
             if action_name in {"pickup", "toggle"} and _looks_like_object_task(normalized, object_terms):
@@ -333,18 +343,22 @@ def parse_motor_command(
     return None
 
 
-def _parse_motor_sequence(
+def parse_motor_clause(
     normalized: str,
     object_terms: tuple[str, ...] = _MOTOR_TASK_OBJECT_TERMS,
 ) -> list[tuple[str, int]] | None:
-    """Return ordered (action, count) pairs when the utterance chains multiple motor actions.
+    """Return ordered (action, count) pairs iff the ENTIRE clause is motor content.
 
-    Splits on 'and', 'then', 'and then'. Returns None if any segment is not a
-    recognised motor command, so non-motor utterances are never mis-routed.
+    Full-coverage rule: the clause is split on 'and'/'then'/'and then' and every
+    segment must be a recognised motor command. Any non-motor segment (a query, a
+    task, a conditional) returns None so the clause falls through to compilation
+    instead of silently executing only its motor fragment. This is the safe entry
+    point for deterministic motor fast paths; bare parse_motor_command on a whole
+    clause matches substrings and can swallow the rest of the sentence.
     """
     parts = re.split(r"\band\s+then\b|\bthen\b|\band\b", normalized)
     parts = [p.strip() for p in parts if p.strip()]
-    if len(parts) < 2:
+    if not parts:
         return None
     results: list[tuple[str, int]] = []
     for part in parts:
@@ -352,7 +366,16 @@ def _parse_motor_sequence(
         if cmd is None:
             return None
         results.append(cmd)
-    if len(results) < 2:
+    return results
+
+
+def _parse_motor_sequence(
+    normalized: str,
+    object_terms: tuple[str, ...] = _MOTOR_TASK_OBJECT_TERMS,
+) -> list[tuple[str, int]] | None:
+    """Return ordered (action, count) pairs when the utterance chains multiple motor actions."""
+    results = parse_motor_clause(normalized, object_terms)
+    if results is None or len(results) < 2:
         return None
     return results
 

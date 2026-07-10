@@ -70,5 +70,9 @@ class SubstrateAdapter(Protocol):
     def run_motor_actions(self, *, seed: int, actions: list[str]) -> dict[str, Any]:
         ...
 
+    def ground_truth_state(self) -> dict[str, Any]:
+        """Return read-only substrate truth for behavioural evaluation only."""
+        ...
+
     def close(self) -> None:
         ...

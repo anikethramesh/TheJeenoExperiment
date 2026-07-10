@@ -23,10 +23,16 @@ def main():
         action="store_true",
         help="List selected evals without running them.",
     )
+    parser.add_argument(
+        "--bin",
+        choices=("test", "eval"),
+        dest="bin_name",
+        help="Filter the selected suite by evidence bin: test or eval.",
+    )
     args = parser.parse_args()
 
     evals_dir = Path(__file__).parent
-    selected_specs = select_eval_specs(args.suite)
+    selected_specs = select_eval_specs(args.suite, bin_name=args.bin_name)
     expected_fail = args.suite == EXPECTED_FAIL_SUITE
     if not selected_specs:
         if expected_fail:
@@ -41,7 +47,10 @@ def main():
                 for suite in spec.get("suites", [])
             }
         )
-        print(f"Unknown or empty suite: {args.suite}")
+        selection = f"suite={args.suite}"
+        if args.bin_name:
+            selection += f", bin={args.bin_name}"
+        print(f"Unknown or empty selection: {selection}")
         print(f"Known suites: {', '.join(known)}")
         sys.exit(2)
 
@@ -55,15 +64,21 @@ def main():
         sys.exit(2)
 
     if args.list:
-        print(f"Selected {len(eval_files)} eval scripts for suite={args.suite}:")
+        selection = f"suite={args.suite}"
+        if args.bin_name:
+            selection += f", bin={args.bin_name}"
+        print(f"Selected {len(eval_files)} eval scripts for {selection}:")
         for spec, path in zip(selected_specs, eval_files):
             suites = ", ".join(spec.get("suites", []))
-            print(f"  - {path.name} [{suites}]")
+            print(f"  - {path.name} [bin={spec.get('bin')}; suites={suites}]")
         sys.exit(0)
     
     # Expected-fail suite: a probe's FAILURE is the clean state; a PASS means the feature
     # landed and the probe should graduate into EVAL_SPECS.
-    print(f"Found {len(eval_files)} eval scripts to run for suite={args.suite}.")
+    selection = f"suite={args.suite}"
+    if args.bin_name:
+        selection += f", bin={args.bin_name}"
+    print(f"Found {len(eval_files)} eval scripts to run for {selection}.")
     if expected_fail:
         print("(expected-fail suite: a failing probe is the EXPECTED state; a pass graduates.)")
 

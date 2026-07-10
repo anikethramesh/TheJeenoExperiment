@@ -5902,24 +5902,39 @@ class OperatorStationSession:
         validated before any executes: an uncompilable, nested, or non-executable
         step fails the whole sequence with no partial execution.
         """
-        from .llm_compiler import parse_motor_command
+        from .llm_compiler import parse_motor_clause
 
         # Pass 1: classify every step and reject the whole sequence before running
         # any of them if a step cannot compile into an executable sequence step.
         commands: list[tuple[str, ApprovedCommand]] = []
         for step_utterance in utterance_steps:
-            # Motor steps are deterministically parseable; resolve them directly to a
-            # motor_execute command. This avoids re-compiling each motor phrase through
-            # the LLM (which classifies the same phrase inconsistently and can demote it
-            # to a clarification via plan readiness) — the step still mints its own
-            # RawMotorTicket at execution.
-            motor = parse_motor_command(step_utterance)
-            if motor is not None:
-                action_name, count = motor
+            # Motor steps are deterministically parseable; resolve them directly. This
+            # avoids re-compiling each motor phrase through the LLM (which classifies
+            # the same phrase inconsistently and can demote it to a clarification via
+            # plan readiness) — the step still mints its own RawMotorTicket at
+            # execution. Full-coverage rule: parse_motor_clause requires EVERY
+            # connective-split part to be a pure motor command, so a compound clause
+            # decomposes into all its actions ("turn left and go straight twice") and
+            # a mixed or conditional clause falls through to compilation instead of
+            # silently executing only its motor fragment.
+            motor_clause = parse_motor_clause(step_utterance)
+            if motor_clause is not None and len(motor_clause) == 1:
+                action_name, count = motor_clause[0]
                 command = ApprovedCommand(
                     command_type="motor_execute",
                     utterance=step_utterance,
                     payload={"action": action_name, "count": count},
+                )
+            elif motor_clause is not None:
+                command = ApprovedCommand(
+                    command_type="motor_sequence_execute",
+                    utterance=step_utterance,
+                    payload={
+                        "sequence": [
+                            {"action": action, "count": count}
+                            for action, count in motor_clause
+                        ]
+                    },
                 )
             else:
                 command = self._classify_utterance(step_utterance)

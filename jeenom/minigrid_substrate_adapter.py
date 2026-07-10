@@ -237,6 +237,54 @@ class MiniGridSubstrateAdapter:
             },
         }
 
+    def ground_truth_state(self) -> dict[str, Any]:
+        """Expose the active episode's truth to eval infrastructure.
+
+        This method is deliberately read-only and is never consulted by the
+        cognition/runtime path.  Object vocabulary remains substrate-owned; the
+        understanding evaluator consumes the generic cell tuples without naming
+        MiniGrid concepts.
+        """
+        adapter = self.task_adapter or self.preview_adapter
+        if adapter is None:
+            raise RuntimeError("ground_truth_state requires an active substrate episode")
+        raw_env = adapter.env.unwrapped
+        cells: list[tuple[int, int, str, str | None, int | None]] = []
+        for x in range(int(raw_env.width)):
+            for y in range(int(raw_env.height)):
+                cell = raw_env.grid.get(x, y)
+                if cell is None:
+                    continue
+                object_type = getattr(cell, "type", None)
+                if object_type is None:
+                    continue
+                encoded = cell.encode() if hasattr(cell, "encode") else None
+                state = (
+                    int(encoded[2])
+                    if isinstance(encoded, tuple) and len(encoded) >= 3
+                    else getattr(cell, "state", None)
+                )
+                cells.append(
+                    (
+                        x,
+                        y,
+                        str(object_type),
+                        getattr(cell, "color", None),
+                        state,
+                    )
+                )
+        agent_pos = getattr(raw_env, "agent_pos", None)
+        if agent_pos is None:
+            raise RuntimeError("active substrate episode has no agent pose")
+        return {
+            "cells": cells,
+            "agent_pose": {
+                "x": int(agent_pos[0]),
+                "y": int(agent_pos[1]),
+                "dir": int(getattr(raw_env, "agent_dir", 0)),
+            },
+        }
+
     def close(self) -> None:
         self.close_preview()
         self.close_task_window()
