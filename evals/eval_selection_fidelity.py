@@ -29,6 +29,26 @@ from understanding_fidelity import replay_passing_episode, score_understanding_e
 ARCHITECTURE_LABEL = "incumbent-prompt-adherence (pre-ORPI-tool-routing)"
 CALL_CAP = 40
 BASELINE_PATH = Path(__file__).with_name("baselines") / "selection_fidelity.json"
+HISTORY_PATH = Path(__file__).with_name("baselines") / "selection_fidelity_history.jsonl"
+
+
+def history_record(artifact: dict[str, Any]) -> dict[str, Any]:
+    """Compact, comparable one-line summary of a measured run.
+
+    The lane's number swings with model nondeterminism (a 53.8% -> 38.5% run-to-run
+    swing was observed at n=13), so a single overwrite-in-place artifact is not
+    comparable across runs. This is the append-only record: it names the model and
+    the error rate so trend, not a single sample, is what graduates the lane to a gate.
+    """
+    return {
+        "generated_at": artifact.get("generated_at"),
+        "model": artifact.get("model"),
+        "architecture": artifact.get("architecture"),
+        "total_calls": artifact.get("total_calls"),
+        "tool_call_error_rate": artifact.get("tool_call_error_rate"),
+        "error_decomposition": artifact.get("error_decomposition"),
+        "source_episode_id": (artifact.get("source_episode") or {}).get("episode_id"),
+    }
 
 
 def _fallback_info(compiler: Any, prior_calls: int) -> tuple[bool, str | None]:
@@ -165,8 +185,10 @@ def main() -> int:
         summary = aggregate_selection_results(results)
         artifact = {
             "architecture": ARCHITECTURE_LABEL,
+            "scoring": "behavioural (decoded actions, not token spelling)",
             "status": "measured",
             "generated_at": datetime.now(timezone.utc).isoformat(),
+            "model": getattr(session.compiler, "model", None),
             "call_cap": CALL_CAP,
             "source_episode": {
                 "episode_id": episode.episode_id,
@@ -180,6 +202,8 @@ def main() -> int:
             json.dumps(artifact, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
+        with HISTORY_PATH.open("a", encoding="utf-8") as history:
+            history.write(json.dumps(history_record(artifact), sort_keys=True) + "\n")
         metrics["baseline_artifact_written"] = True
         details.update(
             {

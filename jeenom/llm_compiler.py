@@ -148,6 +148,8 @@ class CompilerBackend(ABC):
         used_fallback: bool = False,
         reason: str | None = None,
         requested_max_tokens: int | None = None,
+        used_retry: bool = False,
+        schema_rejected: bool = False,
     ) -> None:
         self.call_history.append(
             {
@@ -157,6 +159,12 @@ class CompilerBackend(ABC):
                 "used_fallback": used_fallback,
                 "reason": reason,
                 "requested_max_tokens": requested_max_tokens,
+                # used_retry: the model's first emission failed schema validation and a
+                # single corrective retry succeeded. schema_rejected: the retry also
+                # failed, so the deterministic fallback ran — distinct from a transport
+                # failure, so the operator layer can fail loud instead of substituting.
+                "used_retry": used_retry,
+                "schema_rejected": schema_rejected,
             }
         )
 
@@ -318,28 +326,65 @@ _CONDITIONAL_MARKERS = re.compile(
 )
 
 
+# Tokens a bare motor command may carry besides the action alias and its count:
+# politeness, emphasis, ordering words, and count scaffolding. Anything else is
+# unexplained content.
+_MOTOR_FILLER = re.compile(
+    r"\b(?:can|could|would|will|you|please|kindly|just|now|go|take|ahead|for"
+    r"|steps?|times?|cells?|squares?|paces?"
+    r"|a|bit|first|second|third|next|then|and|finally|lastly)\b"
+)
+
+
 def parse_motor_command(
     normalized: str,
     object_terms: tuple[str, ...] = _MOTOR_TASK_OBJECT_TERMS,
 ) -> tuple[str, int] | None:
-    """Return (action_name, count) if the utterance is a direct motor command, else None."""
+    """Return (action_name, count) iff the clause IS a single motor command.
+
+    Anchor rule: the clause must be fully explained by one action alias, its count
+    expression, and neutral filler. A clause that merely *contains* a motor phrase
+    ("turn left once go straight twice", "go forward and tell me what you see")
+    returns None so it falls through to compilation instead of silently executing a
+    fragment with a count word borrowed from elsewhere in the sentence. Every silent
+    semantic-loss incident in this family came from substring matching; the anchor is
+    the invariant that closes the class.
+    """
     if _CONDITIONAL_MARKERS.search(normalized):
         return None
     for action_name, pattern in _MOTOR_ACTION_ALIASES.items():
-        if pattern.search(normalized):
-            if action_name in {"pickup", "toggle"} and _looks_like_object_task(normalized, object_terms):
-                return None
-            m = re.search(r"\b(\d+)\b", normalized)
-            if m:
-                return action_name, int(m.group(1))
-            for phrase, val in _MOTOR_COUNT_WORDS.items():
-                if phrase in normalized:
-                    return action_name, val
-            # Fallback: bare word number anywhere in the segment
-            for word, val in _WORD_TO_NUM.items():
-                if re.search(rf"\b{word}\b", normalized):
-                    return action_name, val
-            return action_name, 1
+        match = pattern.search(normalized)
+        if not match:
+            continue
+        if action_name in {"pickup", "toggle"} and _looks_like_object_task(normalized, object_terms):
+            return None
+
+        # Full-coverage check: remove the matched alias, count expressions, and
+        # filler; any residue means the clause holds content this parse would drop.
+        residue = normalized[: match.start()] + " " + normalized[match.end():]
+        residue = re.sub(r"[^a-z0-9\s]", " ", residue)  # punctuation is not content
+        for phrase in _MOTOR_COUNT_WORDS:
+            residue = residue.replace(phrase, " ")
+        residue = re.sub(r"\b\d+\b", " ", residue)
+        # Strip exactly what the count extractor below can consume (bare number
+        # words) plus neutral filler — the scrub set and the extractor must agree.
+        for word in _WORD_TO_NUM:
+            residue = re.sub(rf"\b{word}\b", " ", residue)
+        residue = _MOTOR_FILLER.sub(" ", residue)
+        if residue.split():
+            return None
+
+        m = re.search(r"\b(\d+)\b", normalized)
+        if m:
+            return action_name, int(m.group(1))
+        for phrase, val in _MOTOR_COUNT_WORDS.items():
+            if phrase in normalized:
+                return action_name, val
+        # Fallback: bare word number anywhere in the segment
+        for word, val in _WORD_TO_NUM.items():
+            if re.search(rf"\b{word}\b", normalized):
+                return action_name, val
+        return action_name, 1
     return None
 
 
@@ -378,6 +423,35 @@ def _parse_motor_sequence(
     if results is None or len(results) < 2:
         return None
     return results
+
+
+def normalize_motor_step(step: str) -> tuple[str, int] | None:
+    """Normalize one motor-sequence step to a canonical ``(action, count)`` pair.
+
+    The LLM emits ``utterance_steps`` inconsistently: the canonical ``action:count``
+    token form (``turn_left:2``), a space+colon form (``move forward:2``), or a bare
+    free-text phrase (``turn left``, ``move forward two steps``). The runtime action
+    vocabulary is the underscore form (``move_forward``), so a raw ``split(":")`` drops
+    colon-less steps and passes space-form names the runtime rejects. This normalizes
+    all forms to a canonical action name, and returns None only when the step is not a
+    recognised motor action at all — so callers can fail loud instead of dropping it.
+    """
+    text = step.strip()
+    head, sep, tail = text.partition(":")
+    if sep:
+        action = head.strip().replace(" ", "_").lower()
+        if action not in _MOTOR_ACTION_ALIASES:
+            # Alias-form head ("go straight:2"): resolve the head like a bare motor
+            # phrase, then keep the explicit count from the token.
+            decoded = parse_motor_command(head.strip().lower())
+            action = decoded[0] if decoded is not None else ""
+        if action in _MOTOR_ACTION_ALIASES:
+            try:
+                count = max(1, int(tail.strip()))
+            except (TypeError, ValueError):
+                count = 1
+            return action, count
+    return parse_motor_command(text.lower())
 
 
 class SmokeTestCompiler(CompilerBackend):
@@ -2227,6 +2301,12 @@ class LLMCompiler(CompilerBackend):
                 "max_clarifications:null},scope:'visible_only',risk:'operator_authorized',"
                 "stopping_rule:'first_match'}. Do not emit motor_command or motor_sequence "
                 "for an until/till request, because that would discard the stop condition. "
+                "The ONLY supported stop predicate is target_visible (an object becoming "
+                "visible). If an until/till request names a stop condition that is NOT an "
+                "object becoming visible — e.g. 'until you reach the wall', 'until blocked', "
+                "'until you can't move' — that guard has no supported predicate: emit "
+                "intent_type='unsupported' with a reason naming the missing predicate, "
+                "rather than attempting conditional_sense_motor or bare motion. "
                 "Do NOT classify concept-teach utterances as task_instruction. "
                 "Do NOT try to execute the concept's underlying instruction yourself. "
                 "Concepts listing query 'list concepts', 'what concepts do you know', "
@@ -2409,7 +2489,7 @@ class LLMCompiler(CompilerBackend):
             return fallback_call()
 
         requested_max_tokens = self._max_tokens_for_method(method_name)
-        request_payload = {
+        base_request = {
             "method_name": method_name,
             "system_prompt": system_prompt,
             "user_payload": make_json_safe(user_payload),
@@ -2421,32 +2501,75 @@ class LLMCompiler(CompilerBackend):
             f"{method_name} requested max_tokens={requested_max_tokens} on model {self.model}"
         )
 
-        try:
-            raw_data = self.transport(request_payload)
-            parsed = parser(raw_data)
-            if allowed_primitive_names is not None:
-                self._validate_compiler_primitives(parsed, allowed_primitive_names)
-            parsed = self._normalize_compiler_output(parsed)
+        # A transport failure is an availability problem: the deterministic fallback is
+        # legitimate. A schema/parse rejection with a healthy transport is a
+        # model-selection failure, and silently swapping in the deterministic parser's
+        # *semantics* hides it. So: retry once with the validation error fed back, and
+        # only then fall back — recorded as schema_rejected so the operator layer can
+        # fail loud (typed clarification) rather than trust the substituted meaning.
+        request_payload = base_request
+        last_schema_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                raw_data = self.transport(request_payload)
+            except Exception as exc:  # noqa: BLE001 - transport/availability failure
+                self.log(f"{method_name} transport failed, falling back: {exc}")
+                self.record_call(
+                    method_name=method_name,
+                    backend=self.fallback.name,
+                    success=True,
+                    used_fallback=True,
+                    reason=f"transport_error: {exc}",
+                    requested_max_tokens=requested_max_tokens,
+                )
+                return fallback_call()
+
+            try:
+                parsed = parser(raw_data)
+                if allowed_primitive_names is not None:
+                    self._validate_compiler_primitives(parsed, allowed_primitive_names)
+                parsed = self._normalize_compiler_output(parsed)
+            except Exception as exc:  # noqa: BLE001 - schema/parse rejection
+                last_schema_error = exc
+                if attempt == 0:
+                    self.log(f"{method_name} schema-rejected, retrying once: {exc}")
+                    request_payload = {
+                        **base_request,
+                        "system_prompt": self._schema_retry_prompt(system_prompt, exc),
+                    }
+                    continue
+                break
+
             self.record_call(
                 method_name=method_name,
                 backend=self.name,
                 success=True,
                 used_fallback=False,
                 requested_max_tokens=requested_max_tokens,
+                used_retry=attempt > 0,
             )
             return parsed
-        except Exception as exc:  # noqa: BLE001
-            message = f"{method_name} failed in llm_compiler, falling back: {exc}"
-            self.log(message)
-            self.record_call(
-                method_name=method_name,
-                backend=self.fallback.name,
-                success=True,
-                used_fallback=True,
-                reason=str(exc),
-                requested_max_tokens=requested_max_tokens,
-            )
-            return fallback_call()
+
+        message = f"{method_name} schema-rejected after retry, falling back: {last_schema_error}"
+        self.log(message)
+        self.record_call(
+            method_name=method_name,
+            backend=self.fallback.name,
+            success=True,
+            used_fallback=True,
+            reason=f"schema_rejected_after_retry: {last_schema_error}",
+            requested_max_tokens=requested_max_tokens,
+            schema_rejected=True,
+        )
+        return fallback_call()
+
+    @staticmethod
+    def _schema_retry_prompt(system_prompt: str, error: Exception) -> str:
+        return (
+            f"{system_prompt}\n\nYour previous response was rejected by schema "
+            f"validation: {error}. Return ONLY a single valid object matching the "
+            "schema, with no other text."
+        )
 
     def _normalize_compiler_output(self, parsed):
         if isinstance(parsed, TaskRequest):
@@ -2456,6 +2579,25 @@ class LLMCompiler(CompilerBackend):
             parsed.source = self.name
             parsed.compiler_backend = self.name
             parsed.validated = True
+            return parsed
+        if isinstance(parsed, OperatorIntent):
+            # Canonical repair (answer-field-alias precedent): a read-only station
+            # query (scene/status/help/concepts/...) has no manifest requirements by
+            # definition — it answers from the station's own summaries. The model
+            # sometimes fabricates a plausible-looking handle here, and the premature
+            # capability gate would arbitrate the junk into missing_skills and kill
+            # the turn. Grounded queries (a grounding plan or selector) keep theirs.
+            if (
+                parsed.intent_type == "status_query"
+                and parsed.grounding_query_plan is None
+                and parsed.target_selector is None
+                and parsed.required_capabilities
+            ):
+                self.log(
+                    "stripping fabricated capability handles from read-only "
+                    f"status_query: {parsed.required_capabilities}"
+                )
+                parsed.required_capabilities = []
             return parsed
         return parsed
 

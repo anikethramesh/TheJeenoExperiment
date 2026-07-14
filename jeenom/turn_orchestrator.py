@@ -456,13 +456,12 @@ class TurnOrchestrator:
             usteps = list(intent.utterance_steps or [])
             if not usteps:
                 return _approved("clarification", utterance, "Please specify the task steps to execute in sequence.")
-            from .llm_compiler import parse_motor_command as _pmc
-            motor_steps = [_pmc(step) for step in usteps]
+            from .llm_compiler import normalize_motor_step
+            motor_steps = [normalize_motor_step(step) for step in usteps]
             if all(step is not None for step in motor_steps):
                 sequence = [
-                    {"action": str(action), "count": int(count)}
+                    {"action": action, "count": count}
                     for action, count in motor_steps
-                    if action is not None
                 ]
                 station.log(f"sequence_instruction resolved as motor_sequence: {len(sequence)} actions")
                 return _approved("motor_sequence_execute", utterance, payload={"sequence": sequence})
@@ -574,22 +573,18 @@ class TurnOrchestrator:
             return _approved("motor_execute", utterance, payload={"action": action, "count": count})
 
         if intent.intent_type == "motor_sequence":
-            sequence: list[dict[str, Any]] = []
-            for step in (intent.utterance_steps or []):
-                parts = step.split(":", 1)
-                if len(parts) != 2:
-                    continue
-                action_name, count_str = parts
-                try:
-                    action_count = max(1, int(count_str))
-                except ValueError:
-                    continue
-                sequence.append({"action": action_name, "count": action_count})
-            # Execute any sequence with at least one parseable step — a single repeated action
-            # ("go forward twice" -> ["move_forward:2"]) is valid. Only zero parseable steps is
-            # genuinely unparseable. (The sequence_instruction path applies the same rule.)
-            if not sequence:
-                return _approved("clarification", utterance, "Could not parse motor sequence steps.")
+            from .llm_compiler import normalize_motor_step
+            usteps = list(intent.utterance_steps or [])
+            normalized = [normalize_motor_step(step) for step in usteps]
+            # Every step must canonicalize. A colon-less or space-form token
+            # ('turn left', 'move forward:2') is normalized, not dropped; a genuinely
+            # non-motor step fails the whole sequence into a clarification rather than
+            # executing a silent partial (the semantic-loss class we keep closing).
+            if not usteps or any(step is None for step in normalized):
+                return _approved(
+                    "clarification", utterance, "Could not parse all motor sequence steps."
+                )
+            sequence = [{"action": action, "count": count} for action, count in normalized]
             station.log(f"motor_sequence: {len(sequence)} actions")
             return _approved("motor_sequence_execute", utterance, payload={"sequence": sequence})
 

@@ -751,6 +751,27 @@ class OperatorStationSession:
         )
         fell_back = self._compile_used_fallback("compile_operator_intent")
         self._log_compiler_fallback("compile_operator_intent")
+        # Schema rejection (transport healthy, model emitted invalid output twice) is a
+        # model-selection failure, not an availability problem. Substituting the
+        # deterministic parser's *meaning* here would silently launder a model failure
+        # into a confident action. Fail loud with a typed clarification. Transport
+        # failures still take the deterministic fallback below (availability).
+        if fell_back and self._compile_schema_rejected("compile_operator_intent"):
+            self.log(
+                "LLM compile schema-rejected after retry; refusing to substitute "
+                "deterministic semantics and asking the operator to rephrase"
+            )
+            return ApprovedCommand(
+                command_type="clarification",
+                utterance=utterance,
+                payload={
+                    "message": (
+                        "REQUEST NOT COMPILED\n"
+                        "I could not compile that into a valid request, even after a "
+                        "retry. Please rephrase it, or split it into simpler steps."
+                    )
+                },
+            )
         # Fail loud, never silently. If the LLM could not compile this and the
         # deterministic fallback produced a single, non-decomposed intent for an
         # utterance that clearly held several steps, answering one clause would be
@@ -792,6 +813,17 @@ class OperatorStationSession:
         for call in reversed(history):
             if call.get("method_name") == method_name:
                 return bool(call.get("used_fallback"))
+        return False
+
+    def _compile_schema_rejected(self, method_name: str) -> bool:
+        """Whether the most recent compile of `method_name` fell back because the model's
+        output was schema-rejected (after a retry) rather than a transport failure."""
+        history = getattr(self.compiler, "call_history", None)
+        if not history:
+            return False
+        for call in reversed(history):
+            if call.get("method_name") == method_name:
+                return bool(call.get("schema_rejected"))
         return False
 
     def _looks_multi_intent(self, utterance: str) -> bool:

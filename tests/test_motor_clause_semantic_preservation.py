@@ -64,6 +64,38 @@ def test_natural_sequence_does_not_strip_condition_from_clause():
         )
 
 
+def test_multi_action_clause_without_connectives_is_not_a_single_motor_command():
+    """Live transcript 2026-07-14: 'turn left once, go straight twice and then tell
+    me what do you see' — the natural-sequence splitter normalizes the comma away,
+    handing the fast path 'turn left once go straight twice' with no connective to
+    split on. The substring matcher then fired on 'go straight' and grabbed the
+    WRONG count word ('once', from the dropped turn), executing move_forward x1.
+
+    The anchor rule: parse_motor_command may only fire on a clause it fully explains
+    (one action alias + its count words + neutral filler). Unexplained content
+    (here: a second motor action) must return None so the clause falls through to
+    compilation, where the LLM decomposes it properly."""
+    assert parse_motor_command("turn left once go straight twice") is None
+    from jeenom.llm_compiler import parse_motor_clause
+    assert parse_motor_clause("turn left once go straight twice") is None
+
+
+def test_anchored_parse_still_accepts_fully_explained_clauses():
+    """Anchoring must not break covered forms (counts, step words, politeness)."""
+    assert parse_motor_command("turn left once") == ("turn_left", 1)
+    assert parse_motor_command("go straight twice") == ("move_forward", 2)
+    assert parse_motor_command("move forward two steps") == ("move_forward", 2)
+    assert parse_motor_command("go straight for 3 steps") == ("move_forward", 3)
+    assert parse_motor_command("can you turn left twice") == ("turn_left", 2)
+    assert parse_motor_command("please go forward") == ("move_forward", 1)
+
+
+def test_anchored_parse_rejects_clauses_with_unexplained_content():
+    assert parse_motor_command("go forward and tell me what you see") is None
+    assert parse_motor_command("turn left towards the wall side") is None
+    assert parse_motor_command("go straight to explore") is None
+
+
 def test_compound_motor_step_in_sequence_executes_all_actions():
     """The transcript bug: a compound motor clause inside a sequence must execute
     every action, not just the first alias match. turn_right changes agent_dir;

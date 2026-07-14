@@ -12,7 +12,37 @@ ABSTENTION_INTENTS = frozenset({"unsupported", "ambiguous"})
 ABSTENTION_CAPABILITY_STATUSES = frozenset(
     {"unsupported", "needs_clarification", "missing_skills"}
 )
+# A compound-motor request dispatches identically whether the model labels it
+# motor_sequence or an all-motor sequence_instruction (dispatch narrows the latter).
+# The lane verifies behaviour, so it treats these as the same tool.
+MOTOR_SEQUENCE_INTENTS = frozenset({"motor_sequence", "sequence_instruction"})
 FAMILIES_PATH = Path(__file__).with_name("fixtures") / "selection_fidelity_families.json"
+
+
+def _normalized_actions(steps: Any) -> list[tuple[str, int]] | None:
+    """Decode motor-sequence step tokens into canonical ``(action, count)`` pairs with
+    the same normalizer the runtime uses, merging consecutive identical actions.
+
+    This is what makes the lane score *meaning*: ``['turn left', 'go straight:2']`` and
+    ``['turn_left:1', 'move_forward:2']`` decode to the same actions and the same
+    end-state, so they compare equal. Returns None if any step is not a motor action
+    (so a non-motor step is a real mismatch, not silently equated).
+    """
+    from jeenom.llm_compiler import normalize_motor_step
+
+    if not steps:
+        return None
+    merged: list[tuple[str, int]] = []
+    for step in steps:
+        decoded = normalize_motor_step(str(step))
+        if decoded is None:
+            return None
+        action, count = decoded
+        if merged and merged[-1][0] == action:
+            merged[-1] = (action, merged[-1][1] + count)
+        else:
+            merged.append((action, count))
+    return merged
 
 
 def load_selection_cases(path: Path = FAMILIES_PATH) -> list[dict[str, Any]]:
@@ -52,6 +82,11 @@ def _argument_mismatches(
 ) -> list[str]:
     mismatches: list[str] = []
     for key, expected_value in expected.get("arguments", {}).items():
+        if key == "utterance_steps":
+            # Compare decoded actions, not token spelling (behavioural scoring).
+            if _normalized_actions(actual.get("utterance_steps")) != _normalized_actions(expected_value):
+                mismatches.append(key)
+            continue
         if key == "sequence_length":
             if len(actual.get("utterance_steps") or []) != int(expected_value):
                 mismatches.append(key)
@@ -99,11 +134,14 @@ def score_selection(
         error_type = "missed_call"
     else:
         expected_intent = expected.get("intent_type")
+        actual_intent = actual.get("intent_type")
         expected_handles = set(expected.get("required_capabilities") or [])
         actual_handles = set(actual.get("required_capabilities") or [])
-        if actual.get("intent_type") != expected_intent or (
-            expected_handles and actual_handles != expected_handles
-        ):
+        intent_ok = actual_intent == expected_intent or (
+            expected_intent in MOTOR_SEQUENCE_INTENTS
+            and actual_intent in MOTOR_SEQUENCE_INTENTS
+        )
+        if not intent_ok or (expected_handles and actual_handles != expected_handles):
             error_type = "wrong_tool"
         else:
             mismatches = _argument_mismatches(expected, actual)

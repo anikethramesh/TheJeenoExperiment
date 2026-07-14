@@ -1205,6 +1205,40 @@ adapter's minting function changes for AI2-THOR (native `objectId`). The `coord`
 
 **Acceptance:** `pytest` 380 passed + 12 subtests; `eval_master` full deterministic gate green.
 
+### Selection-Fidelity Remediation And The Motor-Parse Anchor (2026-07-14)
+
+The selection lane's 53.8% baseline decomposed into five issues; all fixed red-bar-first
+(`tests/test_selection_remediation.py`, extensions to
+`tests/test_motor_clause_semantic_preservation.py`):
+
+1. **Motor step tokens** — `normalize_motor_step` canonicalizes `action:count`, space-form, and
+   free-text steps in both dispatch branches; any unparseable step → clarification, never partial.
+2. **Schema rejection ≠ availability** — `_compile_or_fallback` retries once with the validation
+   error fed back, then falls back with `schema_rejected` provenance; the station answers that
+   with a typed clarification instead of silently substituting deterministic semantics.
+3. **Unsupported guards abstain** — the operator-intent prompt advertises the only wired stop
+   predicate (`target_visible`) and instructs `unsupported` for unexpressible guards (wall).
+4. **Baseline comparability** — artifact records the model id; `selection_fidelity_history.jsonl`
+   is the append-only run history (a 53.8%→38.5% no-change swing motivated it).
+5. **Scoring is behavioural** — the lane compares decoded actions (runtime's own normalizer),
+   not token spelling; `motor_sequence`/all-motor `sequence_instruction` are one tool. A floor
+   test pins that genuinely wrong actions still fail. Post-remediation live run: **0/13 errors**.
+
+**The anchor (root-cause fix for the silent-loss family).** A second live incident
+("turn left once, go straight twice and then tell me what do you see" → move_forward×1: comma
+normalized away upstream, so the clause splitter had no connective, and the substring matcher
+matched 'go straight' while borrowing the count word 'once' from the dropped turn) proved the
+patched call sites shared one root: `parse_motor_command` fired when a clause *contained* a motor
+phrase. It now fires only when it *is* one — the clause must be fully explained by one action
+alias + its count expression + neutral filler (politeness/ordering/unit words); any residue
+returns None and the clause falls through to compilation. The scrub set and the count extractor
+must agree (bare number words, unit words `steps/cells/paces`, scaffolding `take/go`).
+**Regression caught while fixing:** an existing sequence test passed only via the
+schema-rejection→fallback substitution path (its fake payload omitted `clear_memory`); its
+transport now emits a valid payload. Fabricated capability handles on read-only scene queries are
+canonically stripped at the compile chokepoint (answer-field-alias precedent), so the premature
+capability gate cannot arbitrate a junk handle into killing a scene question.
+
 ### Motor-Clause Semantic Preservation Fix (2026-07-04)
 
 **Pressure:** live transcript — "turn left and go straight twice. then tell me what do you see"
