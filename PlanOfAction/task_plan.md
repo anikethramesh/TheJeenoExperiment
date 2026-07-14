@@ -29,10 +29,36 @@ architecture object only when a red-bar test exposes a real representational gap
 
 Current phase: **Phase 13B - Partial observability and evidence-governed execution**.
 
-Current work item: **13B.6 - Mission Termination And Action Outcomes**.
+Current work item: **13B.5n - LLM Semantic-Normalization Layer (strict IR, Gate G slice 1)**,
+followed by **13B.6 - Mission Termination And Action Outcomes**.
 
-Current work status: **in progress at the red-bar/design stage; production implementation has not
-started**.
+Current work status: **13B.5n decided and recorded (2026-07-14), implementation not started;
+13B.6 remains at the red-bar/design stage.**
+
+**13B.5n decision (operator, 2026-07-14):** semantic normalization is the LLM's job — the
+repeated silent-loss incidents all traced to regex interpreting meaning it was never entitled to.
+The layer is: (1) a **strict typed IR** — motor steps as typed `{action: manifest-enum, count:
+int}` objects, closed `status_query` enum, manifest-validated handles — so canonical form is
+enforced by the schema, not repaired by parsers; (2) **rejection flows toward the LLM and the
+operator, never toward regex** — schema rejection → retry-with-feedback (built 2026-07-14) →
+typed clarification; deterministic code never guesses meaning; (3) **deterministic parsers only
+shrink** — the anchored `parse_motor_command` (fires only on fully-explained clauses) stays as a
+format-level recognizer; downstream defensive parses are deleted once the schema makes them
+redundant. This is Gate G's first slice: constrained emission for the fields that keep biting.
+
+**Accepted debt (greppable):** `TECH-DEBT(llm-normalization-quality)` — with a small model
+(gpt-4o-mini) the strict schema raises rejection/retry rates and normalization quality is
+bounded by model quality; measured continuously by the selection-fidelity lane, revisit on model
+upgrade. `TECH-DEBT(llm-normalization-threat)` — an LLM normalizer is prompt-injectable; accepted
+under the standing good-faith threat model until Phase 17.
+
+**Ordering rationale:** 13B.6 adds new typed shapes (termination policies, interrupt conditions,
+action outcomes); landing them on the loose IR would breed the same scattered defensive parsing
+the 2026-07 incidents came from. Strict IR first; 13B.6 types are born canonical. 13B.6 gains a
+required example from the 2026-07-14 live transcript: a **conditional mission inside a sequence**
+("turn left twice and go straight till you see a yellow door") — the sequence orchestrator needs
+13B.6's typed terminal outcome to compose mission steps, after which `conditional_mission_execute`
+joins `_SEQUENCE_STEP_KINDS`.
 
 The **13B.5t target-identity spike (F13)** was inserted and completed before 13B.6: the kernel now
 threads the chosen object's identity through to Sense instead of re-describing it in words, so
@@ -51,7 +77,8 @@ actually chose. See the 13B.5t record below.
 | 13B.5 | **complete** | conditional Sense/Cortex/Spine `MissionContract` execution |
 | Pulled-forward Phase 14 object slice | **complete** | context-driven object routing with exact manifest authority |
 | 13B.5t (F13) | **complete** | chosen-target identity threaded Cortex→Sense via `target_ref`; description-identical objects disambiguated |
-| 13B.6 | **in progress** | design and required red bars defined; production schemas/runtime changes not started |
+| 13B.5n | **decided, not started** | LLM semantic-normalization layer: strict typed IR, reject→retry→clarify, regex never interprets; debt tags accepted |
+| 13B.6 | **queued after 13B.5n** | design and required red bars defined (+ conditional-in-sequence example); production changes not started |
 | 13B.7 | **queued** | bounded evidence gathering and deterministic meta-primitives |
 | 13C | **queued** | curriculum, scoped reuse, and MTBCI |
 

@@ -512,6 +512,7 @@ spikes, and bug history are expanded in [task_plan.md](task_plan.md).
 | Episode continuity | live adapter reuse; explicit reset; synchronous Ctrl+C | accidental reset at task admission or premature concurrency |
 | Object types | context-driven meaning plus exact manifest handles | global supported-type list or vocabulary-implies-capability |
 | Target identity (F13) | adapter-minted opaque `object_id` threaded via `target_ref`; attributes select, identity carries through | re-describing the chosen object in words, or kernel-constructed coordinates as identity |
+| Semantic normalization (13B.5n) | the LLM interprets meaning; strict typed IR enforces canonical form; rejection flows to retry/clarification | regex interpreting sentences, or format repairs scattered across consumers |
 | Primitive construction | query-only structured formulas, approval, validation, provenance | arbitrary operator code or synthesized actuation authority |
 | Station decomposition | state-first `StationRuntime`, deferred to Phase 16 | method-first leaf extraction around pre-13B data shapes |
 | ORPI versioning | v0.1 until a second substrate breaks/proves it | freezing an n=1 interface |

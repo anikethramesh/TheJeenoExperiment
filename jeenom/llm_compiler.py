@@ -2507,6 +2507,14 @@ class LLMCompiler(CompilerBackend):
         # *semantics* hides it. So: retry once with the validation error fed back, and
         # only then fall back — recorded as schema_rejected so the operator layer can
         # fail loud (typed clarification) rather than trust the substituted meaning.
+        # This reject→retry→clarify loop is the enforcement edge of the 13B.5n
+        # LLM semantic-normalization layer (see task_plan.md).
+        # TECH-DEBT(llm-normalization-quality): with a small model the strict schema
+        # raises rejection/retry rates; normalization quality is bounded by model
+        # quality. Accepted; measured by the selection-fidelity lane; revisit on model
+        # upgrade.
+        # TECH-DEBT(llm-normalization-threat): an LLM normalizer is prompt-injectable.
+        # Accepted under the standing good-faith threat model until Phase 17.
         request_payload = base_request
         last_schema_error: Exception | None = None
         for attempt in range(2):
