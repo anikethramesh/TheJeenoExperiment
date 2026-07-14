@@ -139,11 +139,13 @@ class LLMSynthesizer(SynthesizerBackend):
     Falls back to SmokeTestSynthesizer when the API key is unavailable.
     """
 
+    # TECH-DEBT(prompt-example-object-default): this generic synthesis prompt still
+    # teaches a MiniGrid "door" fallback. Phase 14 owns parametric prompt examples.
     MANHATTAN_EXAMPLE = (
         "# Example: Manhattan distance grounding (ground_closest_door_manhattan)\n"
         "def ground_closest_door_manhattan(scene, selector):\n"
         "    doors = scene.find(\n"
-        "        object_type=selector['object_type'],\n"
+        "        object_type=selector.get('object_type', 'door'),\n"
         "        color=selector.get('color'),\n"
         "        exclude_colors=selector.get('exclude_colors') or [],\n"
         "    )\n"

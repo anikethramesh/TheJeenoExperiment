@@ -97,6 +97,7 @@ def _answer_distances_intent():
         "concept_utterance": None,
         "concept_steps": None,
         "utterance_steps": None,
+        "motor_steps": None,
         "action_name": None,
         "repeat_count": None,
         "mission_steps": None,

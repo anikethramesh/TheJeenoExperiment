@@ -137,7 +137,8 @@ def test_motor_sequence_step_is_accepted_in_sequence():
             "required_capabilities": [],
             "confidence": 1.0,
             "reason": "valid motor sequence",
-            "utterance_steps": ["turn_left:2"],
+            "utterance_steps": None,
+            "motor_steps": [{"action": "turn_left", "count": 2}],
             # A complete, schema-valid payload so this exercises the real LLM path.
             # (It previously omitted clear_memory, so it was schema-rejected and only
             # passed via deterministic fallback substitution — the path the schema-

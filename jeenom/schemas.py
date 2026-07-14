@@ -7,6 +7,7 @@ from typing import Any, ClassVar, Literal, Mapping
 
 from . import fingerprint as _fp
 from . import geometry
+from .command_registry import DIRECT_ACTION_SKILLS
 
 
 SENSE_TEMPLATE_ALLOWED_INPUTS = (
@@ -1682,6 +1683,30 @@ class ClarificationRequest:
 
 
 @dataclass
+class MotorStep:
+    action: str
+    count: int
+
+    @classmethod
+    def from_dict(cls, data: Any, *, label: str = "MotorStep") -> MotorStep:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("action", "count"), label)
+        action = _ensure_str(mapping.get("action"), f"{label}.action")
+        if action not in DIRECT_ACTION_SKILLS:
+            raise SchemaValidationError(
+                f"{label}.action must be one of: "
+                + ", ".join(sorted(DIRECT_ACTION_SKILLS))
+            )
+        count = mapping.get("count")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            raise SchemaValidationError(f"{label}.count must be an integer >= 1")
+        return cls(action=action, count=count)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"action": self.action, "count": self.count}
+
+
+@dataclass
 class OperatorIntent:
     intent_type: str
     canonical_instruction: str | None = None
@@ -1707,6 +1732,8 @@ class OperatorIntent:
     concept_steps: list[str] | None = None
     # sequence_instruction: ordered list of raw task utterances to execute sequentially
     utterance_steps: list[str] | None = None
+    # motor_sequence: canonical low-level actions; free text is never accepted here
+    motor_steps: list[MotorStep] | None = None
     # motor_command: explicit low-level action primitive authorized by RawMotorTicket
     action_name: str | None = None    # key in ACTION_PRIMITIVES (e.g. "move_forward")
     repeat_count: int | None = None   # number of times to execute (>= 1)
@@ -1753,6 +1780,10 @@ class OperatorIntent:
     # intent through the gate; an undefined metric gets the typed CUSTOM METRIC MISSING
     # definition flow, which premature arbitration would flatten into a generic refusal.
     _OWNS_CAPABILITY_RESOLUTION: ClassVar[frozenset[str]] = frozenset({"metric_query"})
+    _STATUS_CAPABILITY_POLICIES: ClassVar[dict[str, str]] = {
+        query: ("manifest" if query == "ground_target" else "none")
+        for query in OPERATOR_STATUS_QUERIES
+    }
 
     @property
     def owns_capability_resolution(self) -> bool:
@@ -1762,6 +1793,13 @@ class OperatorIntent:
             self.knowledge_type in {"procedure", "control"}
             or self.intent_type in self._OWNS_CAPABILITY_RESOLUTION
         )
+
+    @property
+    def required_capability_policy(self) -> str:
+        """Declared handle policy for the compiler normalization boundary."""
+        if self.intent_type == "status_query" and self.status_query is not None:
+            return self._STATUS_CAPABILITY_POLICIES[self.status_query]
+        return "manifest"
 
     @classmethod
     def from_dict(
@@ -1859,10 +1897,22 @@ class OperatorIntent:
         raw_utterance_steps = mapping.get("utterance_steps")
         if raw_utterance_steps is None:
             utterance_steps: list[str] | None = None
-        elif isinstance(raw_utterance_steps, list):
-            utterance_steps = [str(s) for s in raw_utterance_steps if s is not None]
         else:
-            utterance_steps = None
+            utterance_steps = _ensure_str_list(
+                raw_utterance_steps,
+                "OperatorIntent.utterance_steps",
+            )
+
+        raw_motor_steps = mapping.get("motor_steps")
+        if raw_motor_steps is None:
+            motor_steps: list[MotorStep] | None = None
+        else:
+            motor_steps = [
+                MotorStep.from_dict(step, label=f"OperatorIntent.motor_steps[{idx}]")
+                for idx, step in enumerate(
+                    _ensure_list(raw_motor_steps, "OperatorIntent.motor_steps")
+                )
+            ]
 
         action_name = _ensure_optional_str(
             mapping.get("action_name"), "OperatorIntent.action_name"
@@ -1878,10 +1928,11 @@ class OperatorIntent:
         raw_required = mapping.get("required_capabilities")
         if raw_required is None:
             required_capabilities: list[str] = []
-        elif isinstance(raw_required, list):
-            required_capabilities = [str(h) for h in raw_required if h is not None]
         else:
-            required_capabilities = []
+            required_capabilities = _ensure_str_list(
+                raw_required,
+                "OperatorIntent.required_capabilities",
+            )
 
         raw_mission_steps = mapping.get("mission_steps")
         if raw_mission_steps is None:
@@ -1923,6 +1974,7 @@ class OperatorIntent:
             concept_utterance=concept_utterance,
             concept_steps=concept_steps,
             utterance_steps=utterance_steps,
+            motor_steps=motor_steps,
             action_name=action_name,
             repeat_count=repeat_count,
             mission_steps=mission_steps,
@@ -1933,6 +1985,10 @@ class OperatorIntent:
         return intent
 
     def _validate_supported_shape(self) -> None:
+        if self.intent_type != "motor_sequence" and self.motor_steps is not None:
+            raise SchemaValidationError(
+                "motor_steps is only valid for motor_sequence"
+            )
         if self.intent_type == "task_instruction":
             if self.task_type != "go_to_object":
                 raise SchemaValidationError("task_instruction requires task_type=go_to_object")
@@ -1995,6 +2051,15 @@ class OperatorIntent:
             if not self.utterance_steps or len(self.utterance_steps) < 2:
                 raise SchemaValidationError(
                     "sequence_instruction requires utterance_steps with at least 2 elements"
+                )
+        elif self.intent_type == "motor_sequence":
+            if self.utterance_steps is not None:
+                raise SchemaValidationError(
+                    "motor_sequence requires typed motor_steps, not utterance_steps"
+                )
+            if not self.motor_steps:
+                raise SchemaValidationError(
+                    "motor_sequence requires at least 1 typed motor_step"
                 )
         elif self.intent_type == "motor_command":
             if not self.action_name:
@@ -3701,6 +3766,27 @@ def operator_intent_json_schema(
                     "Null for all other intents."
                 ),
             },
+            "motor_steps": {
+                "type": ["array", "null"],
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": sorted(DIRECT_ACTION_SKILLS),
+                        },
+                        "count": {"type": "integer", "minimum": 1},
+                    },
+                    "required": ["action", "count"],
+                    "additionalProperties": False,
+                },
+                "minItems": 1,
+                "description": (
+                    "For motor_sequence: canonical direct-action steps. The action "
+                    "must be an exact manifest action enum and count an integer >= 1. "
+                    "Free-text motor steps are invalid. Null for all other intents."
+                ),
+            },
             "action_name": {
                 "type": ["string", "null"],
                 "description": (
@@ -3782,6 +3868,7 @@ def operator_intent_json_schema(
             "concept_utterance",
             "concept_steps",
             "utterance_steps",
+            "motor_steps",
             "action_name",
             "repeat_count",
             "mission_steps",

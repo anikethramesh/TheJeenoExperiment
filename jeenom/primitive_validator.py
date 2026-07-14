@@ -169,6 +169,16 @@ EUCLIDEAN_FIXTURES: list[ValidationFixture] = [
     ),
 ]
 
+_MINIMAL_SELECTOR_FIXTURE = ValidationFixture(
+    name="minimal_selector_does_not_raise",
+    scene_kwargs={
+        "agent_x": 1,
+        "agent_y": 1,
+        "doors": [{"color": "red", "x": 3, "y": 3}],
+    },
+    selector={},
+)
+
 
 FIXTURE_SETS: dict[str, list[ValidationFixture]] = {
     "closest_door.euclidean.agent": EUCLIDEAN_FIXTURES,
@@ -197,7 +207,10 @@ _GENERIC_GROUNDING_FIXTURES: list[ValidationFixture] = [
 
 def _get_fixtures(handle: str) -> list[ValidationFixture]:
     name = handle.split("grounding.")[-1] if "grounding." in handle else handle
-    return FIXTURE_SETS.get(name, _GENERIC_GROUNDING_FIXTURES)
+    return [
+        _MINIMAL_SELECTOR_FIXTURE,
+        *FIXTURE_SETS.get(name, _GENERIC_GROUNDING_FIXTURES),
+    ]
 
 
 # ── Claims-filter fixtures ────────────────────────────────────────────────────

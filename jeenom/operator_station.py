@@ -827,31 +827,19 @@ class OperatorStationSession:
         return False
 
     def _looks_multi_intent(self, utterance: str) -> bool:
-        """Conservative check: does the utterance hold >=2 deterministically-detectable
-        motor/task sub-intents joined by a conjunction?
+        """Conservative structural check for multiple conjunction-delimited clauses.
 
         Used only as a fail-loud guard after an LLM compile fallback: a false negative
         just proceeds normally, and a false positive only yields a clarification, never
-        a wrong action. Bare 'and' splitting is acceptable here (unlike primary routing)
-        precisely because the worst case is an extra clarification.
+        a wrong action. It deliberately does not interpret any clause's meaning.
         """
-        from .llm_compiler import parse_motor_command
-
         normalized = _normalize_utterance(utterance)
         parts = [
             p.strip()
             for p in re.split(r"\b(?:and then|then|followed by|and)\b|,", normalized)
             if p and p.strip()
         ]
-        if len(parts) < 2:
-            return False
-        executable = 0
-        for part in parts:
-            if parse_motor_command(part) is not None:
-                executable += 1
-            elif self.domain_helper.parse_go_to_object_utterance(part) is not None:
-                executable += 1
-        return executable >= 2
+        return len(parts) >= 2
 
     def _log_compiler_fallback(self, method_name: str) -> None:
         """Surface, per turn, when an LLM compile silently fell back to the deterministic
@@ -2719,7 +2707,7 @@ class OperatorStationSession:
             return _approved("ambiguous", utterance, "No scene data available yet. I did not execute.")
 
 
-        selector = dict(intent.target_selector or {})
+        selector = self._resolved_selector_for_synthesized_grounding(intent)
         object_type = (
             selector.get("object_type")
             or self.planning_semantics.default_object_type
@@ -2788,6 +2776,25 @@ class OperatorStationSession:
             f"\n(I can navigate to any specific {object_type} - tell me which color.)"
         )
         return _approved("clarification", utterance, "\n".join(lines), capability_match=cap_match)
+
+    def _resolved_selector_for_synthesized_grounding(
+        self,
+        intent: OperatorIntent,
+    ) -> dict[str, Any]:
+        """Project the triggering typed request into the synthesized-call selector."""
+        selector = dict(intent.target_selector or {})
+        plan = intent.grounding_query_plan or {}
+        if plan:
+            selector.setdefault("object_type", plan.get("object_type"))
+            selector.setdefault("color", plan.get("color"))
+            selector.setdefault("exclude_colors", list(plan.get("exclude_colors") or []))
+            selector.setdefault(
+                "relation",
+                "all" if plan.get("operation") in {"rank", "list"} else "closest",
+            )
+            selector.setdefault("distance_metric", plan.get("metric"))
+            selector.setdefault("distance_reference", plan.get("reference"))
+        return selector
 
 
     # ── Claims-filter synthesis path ──────────────────────────────────────────
@@ -5711,19 +5718,7 @@ class OperatorStationSession:
         seq = self.knowledge_channel.is_sequence(",".join(cleaned))
         if seq is not None:
             return ApprovedCommand(command_type="procedure_execute", utterance=utterance, payload={"steps": seq})
-        # If all steps are motor commands, route to motor_sequence_execute, not sequence_execute.
-        # This prevents motor-only chains like "move forward twice then turn left" from being sent
-        # to _run_sequence, which only handles task (go_to_object) utterances.
-        from .llm_compiler import parse_motor_command as _pmc
-        motor_steps = [_pmc(step) for step in cleaned]
-        if all(step is not None for step in motor_steps):
-            sequence = [{"action": act, "count": cnt} for act, cnt in motor_steps]
-            return ApprovedCommand(
-                command_type="motor_sequence_execute",
-                utterance=utterance,
-                payload={"sequence": sequence},
-            )
-        # Multi-word parts that aren't named concepts → raw utterance sequence
+        # Raw clauses retain their meaning until each is compiled into typed IR.
         if all(cleaned):
             return ApprovedCommand(command_type="sequence_execute", utterance=utterance, payload={"steps": cleaned})
         return None
@@ -5738,12 +5733,6 @@ class OperatorStationSession:
             self.log(f"anonymous procedure detected: {seq}")
             return _approved("procedure_execute", utterance, payload={"steps": seq})
 
-
-        # Check for natural-language "X then Y" / "X followed by Y" sequences
-        nat_cmd = self._try_natural_sequence(utterance)
-        if nat_cmd is not None:
-            self.log(f"natural-language sequence detected: kind={nat_cmd.kind} steps={nat_cmd.payload.get('steps')}")
-            return nat_cmd
 
         # Bare adjacent known labels: "bingo bongo" → procedure_execute.
         # Prefer exact concept recall below when the full phrase is itself a concept.
@@ -5934,44 +5923,13 @@ class OperatorStationSession:
         validated before any executes: an uncompilable, nested, or non-executable
         step fails the whole sequence with no partial execution.
         """
-        from .llm_compiler import parse_motor_clause
-
         # Pass 1: classify every step and reject the whole sequence before running
         # any of them if a step cannot compile into an executable sequence step.
         commands: list[tuple[str, ApprovedCommand]] = []
         for step_utterance in utterance_steps:
-            # Motor steps are deterministically parseable; resolve them directly. This
-            # avoids re-compiling each motor phrase through the LLM (which classifies
-            # the same phrase inconsistently and can demote it to a clarification via
-            # plan readiness) — the step still mints its own RawMotorTicket at
-            # execution. Full-coverage rule: parse_motor_clause requires EVERY
-            # connective-split part to be a pure motor command, so a compound clause
-            # decomposes into all its actions ("turn left and go straight twice") and
-            # a mixed or conditional clause falls through to compilation instead of
-            # silently executing only its motor fragment.
-            motor_clause = parse_motor_clause(step_utterance)
-            if motor_clause is not None and len(motor_clause) == 1:
-                action_name, count = motor_clause[0]
-                command = ApprovedCommand(
-                    command_type="motor_execute",
-                    utterance=step_utterance,
-                    payload={"action": action_name, "count": count},
-                )
-            elif motor_clause is not None:
-                command = ApprovedCommand(
-                    command_type="motor_sequence_execute",
-                    utterance=step_utterance,
-                    payload={
-                        "sequence": [
-                            {"action": action, "count": count}
-                            for action, count in motor_clause
-                        ]
-                    },
-                )
-            else:
-                command = self._classify_utterance(step_utterance)
-                if command.kind == "unresolved":
-                    command = self.command_from_llm_intent(step_utterance)
+            command = self._classify_utterance(step_utterance)
+            if command.kind == "unresolved":
+                command = self.command_from_llm_intent(step_utterance)
             if command.kind not in _SEQUENCE_STEP_KINDS:
                 self.log(
                     f"sequence build failed: step {step_utterance!r} is not an "

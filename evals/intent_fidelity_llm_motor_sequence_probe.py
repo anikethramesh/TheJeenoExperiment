@@ -5,9 +5,8 @@ This probe verifies the live-compiler path shape without calling a network model
 - the utterance must route through `LLMCompiler.compile_operator_intent`, not a
   regex/deterministic shortcut;
 - the LLM prompt must advertise `motor_sequence` as the semantic target;
-- if an LLM still emits an all-motor `sequence_instruction`, the station must
-  semantically normalize those steps into `motor_sequence_execute` rather than
-  sending them to task-sequence execution.
+- the LLM emits canonical typed `motor_steps`, which dispatch directly without
+  downstream motor parsing.
 """
 from __future__ import annotations
 
@@ -23,7 +22,7 @@ from jeenom.operator_station import OperatorStationSession
 
 def _llm_sequence_instruction_payload() -> dict[str, Any]:
     return {
-        "intent_type": "sequence_instruction",
+        "intent_type": "motor_sequence",
         "canonical_instruction": None,
         "task_type": None,
         "target": None,
@@ -43,7 +42,11 @@ def _llm_sequence_instruction_payload() -> dict[str, Any]:
         "concept_name": None,
         "concept_utterance": None,
         "concept_steps": None,
-        "utterance_steps": ["turn left twice", "go forward once"],
+        "utterance_steps": None,
+        "motor_steps": [
+            {"action": "turn_left", "count": 2},
+            {"action": "move_forward", "count": 1},
+        ],
         "action_name": None,
         "repeat_count": None,
         "mission_steps": None,
@@ -88,7 +91,7 @@ def main() -> int:
         "llm_prompt_separates_motor_sequence_from_task_sequence": (
             "Do not emit sequence_instruction for all-motor sequences" in system_prompt
         ),
-        "llm_sequence_instruction_semantically_normalized": (
+        "llm_typed_motor_sequence_dispatched": (
             "MOTOR SEQUENCE" in str(response)
             and "SEQUENCE ERROR" not in str(response)
         ),

@@ -34,6 +34,10 @@ from jeenom.llm_compiler import SmokeTestCompiler
 from jeenom.memory import OperationalMemory
 from jeenom.operator_station import OperatorStationSession
 
+
+def _steps(intent):
+    return [step.as_dict() for step in (intent.motor_steps or [])]
+
 def main() -> int:
     metrics: dict[str, bool] = {}
 
@@ -44,21 +48,30 @@ def main() -> int:
     intent_left3 = compiler.compile_operator_intent("go left three steps", memory=memory)
     metrics["smoke_compile_go_left_3"] = (
         intent_left3.intent_type == "motor_sequence"
-        and intent_left3.utterance_steps == ["turn_left:1", "move_forward:3"]
+        and _steps(intent_left3) == [
+            {"action": "turn_left", "count": 1},
+            {"action": "move_forward", "count": 3},
+        ]
     )
 
     # 2. "go left one step"
     intent_left1 = compiler.compile_operator_intent("go left one step", memory=memory)
     metrics["smoke_compile_go_left_1"] = (
         intent_left1.intent_type == "motor_sequence"
-        and intent_left1.utterance_steps == ["turn_left:1", "move_forward:1"]
+        and _steps(intent_left1) == [
+            {"action": "turn_left", "count": 1},
+            {"action": "move_forward", "count": 1},
+        ]
     )
 
     # 3. "turn two times and go forward once"
     intent_turn2fwd1 = compiler.compile_operator_intent("turn two times and go forward once", memory=memory)
     metrics["smoke_compile_turn_2_go_fwd_1"] = (
         intent_turn2fwd1.intent_type == "motor_sequence"
-        and intent_turn2fwd1.utterance_steps == ["turn_right:2", "move_forward:1"]
+        and _steps(intent_turn2fwd1) == [
+            {"action": "turn_right", "count": 2},
+            {"action": "move_forward", "count": 1},
+        ]
     )
 
     # 4. "turn around" (standalone motor command)
@@ -73,7 +86,10 @@ def main() -> int:
     intent_go_back = compiler.compile_operator_intent("go back 2 steps", memory=memory)
     metrics["smoke_compile_go_back"] = (
         intent_go_back.intent_type == "motor_sequence"
-        and intent_go_back.utterance_steps == ["turn_right:2", "move_forward:2"]
+        and _steps(intent_go_back) == [
+            {"action": "turn_right", "count": 2},
+            {"action": "move_forward", "count": 2},
+        ]
     )
 
     # 6. End-to-end station execution

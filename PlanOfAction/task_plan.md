@@ -29,11 +29,11 @@ architecture object only when a red-bar test exposes a real representational gap
 
 Current phase: **Phase 13B - Partial observability and evidence-governed execution**.
 
-Current work item: **13B.5n - LLM Semantic-Normalization Layer (strict IR, Gate G slice 1)**,
-followed by **13B.6 - Mission Termination And Action Outcomes**.
+Current work item: **13B.5n - LLM Semantic-Normalization Layer (strict IR, Gate G slice 1)**
+is complete; **13B.6 - Mission Termination And Action Outcomes** is next and remains queued.
 
-Current work status: **13B.5n decided and recorded (2026-07-14), implementation not started;
-13B.6 remains at the red-bar/design stage.**
+Current work status: **13B.5n implemented and accepted (2026-07-14); 13B.6 remains at the
+red-bar/design stage and no production work on it has started.**
 
 **13B.5n decision (operator, 2026-07-14):** semantic normalization is the LLM's job — the
 repeated silent-loss incidents all traced to regex interpreting meaning it was never entitled to.
@@ -51,6 +51,16 @@ redundant. This is Gate G's first slice: constrained emission for the fields tha
 bounded by model quality; measured continuously by the selection-fidelity lane, revisit on model
 upgrade. `TECH-DEBT(llm-normalization-threat)` — an LLM normalizer is prompt-injectable; accepted
 under the standing good-faith threat model until Phase 17.
+
+**13B.5n completion (2026-07-14):** `OperatorIntent.motor_steps` is now a strict typed list of
+`{action: DIRECT_ACTION_SKILLS enum, count: int>=1}`; string motor steps reject into the existing
+retry/clarification flow. Status queries remain a closed enum, and a declared capability policy
+rejects station-local handles plus any required handle absent from the supplied manifest. The
+downstream motor normalizer and all motor-parser calls outside `llm_compiler.py` were deleted; the
+anchored compiler recognizer remains. The new AST boundary probe is in the deterministic gate.
+Live gpt-4o-mini measurement: **4/14 requests retried (28.6%)**, **1/14 terminal schema
+rejections**, **18 transport attempts**, and **2/14 selection errors (14.3%)**. This is the
+accepted `TECH-DEBT(llm-normalization-quality)` measurement, not a release regression.
 
 **Ordering rationale:** 13B.6 adds new typed shapes (termination policies, interrupt conditions,
 action outcomes); landing them on the loose IR would breed the same scattered defensive parsing
@@ -77,7 +87,7 @@ actually chose. See the 13B.5t record below.
 | 13B.5 | **complete** | conditional Sense/Cortex/Spine `MissionContract` execution |
 | Pulled-forward Phase 14 object slice | **complete** | context-driven object routing with exact manifest authority |
 | 13B.5t (F13) | **complete** | chosen-target identity threaded Cortex→Sense via `target_ref`; description-identical objects disambiguated |
-| 13B.5n | **decided, not started** | LLM semantic-normalization layer: strict typed IR, reject→retry→clarify, regex never interprets; debt tags accepted |
+| 13B.5n | **complete** | typed motor IR, closed status/manifest handle policy, downstream parses deleted, AST boundary green; live retry rate 28.6% |
 | 13B.6 | **queued after 13B.5n** | design and required red bars defined (+ conditional-in-sequence example); production changes not started |
 | 13B.7 | **queued** | bounded evidence gathering and deterministic meta-primitives |
 | 13C | **queued** | curriculum, scoped reuse, and MTBCI |
@@ -94,6 +104,8 @@ Completed in Phase 13:
   and deterministic/LLM parity evals;
 - **13B.5:** typed conditional evidence missions such as
   `go straight until you see a blue door`.
+- **13B.5n:** LLM-owned semantic normalization with strict typed motor steps, manifest-bound
+  handles, reject→retry→clarify, and no downstream motor parsing.
 
 The 13B.1 freshness work has since been connected to the live hot path:
 
@@ -1266,6 +1278,46 @@ transport now emits a valid payload. Fabricated capability handles on read-only 
 canonically stripped at the compile chokepoint (answer-field-alias precedent), so the premature
 capability gate cannot arbitrate a junk handle into killing a scene question.
 
+**Superseded by 13B.5n:** the remediation-era `normalize_motor_step` repair and read-only handle
+strip were transitional defenses. They are now deleted: the model must emit typed motor steps,
+and policy violations reject into retry/clarification instead of being repaired downstream.
+
+### 13B.5n LLM Semantic-Normalization Layer And Synthesis Selector Fix (2026-07-14)
+
+Status: **complete**. Implemented red-bar-first in `tests/test_selection_remediation.py` and
+`tests/test_synthesis_selector.py`.
+
+**Strict IR and policy boundary:** `MotorStep` owns the canonical `{action, count}` shape;
+`action` is closed over `DIRECT_ACTION_SKILLS`, `count` is an integer >=1, and
+`motor_sequence` rejects legacy `utterance_steps` strings. The OpenAI strict tool schema exposes
+`motor_steps`; `SmokeTestCompiler` emits `MotorStep` objects directly. `status_query` remains
+closed over `OPERATOR_STATUS_QUERIES`. `OperatorIntent.required_capability_policy` declares
+station-local status queries as handle-free and grounded/other intents as manifest-bound;
+`_normalize_compiler_output` validates the declaration and raises `SchemaValidationError` for
+fabricated handles, so the existing schema reject→retry→typed clarification edge owns recovery.
+
+**Parser shrink:** `normalize_motor_step` was deleted. `TurnOrchestrator` dispatches typed motor
+steps directly and no longer interprets all-motor `sequence_instruction` strings. Station-side
+motor parsing was deleted from the fallback guard, natural-sequence path, and heterogeneous
+sequence runner. `parse_motor_command`/`parse_motor_clause` remain only in `llm_compiler.py` as
+anchored full-clause format recognizers. `intent_fidelity_motor_parse_boundary_probe.py` walks the
+AST and fails if motor parsing is imported or called anywhere else under `jeenom/`.
+Its synthetic regression covers module-qualified relative imports as well as direct/from-import
+aliases, so `llm_compiler.parse_motor_command(...)` cannot bypass the boundary check.
+
+**Synthesis-selector incident:** the post-registration reroute now projects the triggering
+intent's resolved `target_selector`/`grounding_query_plan` into the synthesized callable instead
+of passing `{}`. `PrimitiveValidator` prepends a minimal-selector `{}` fixture to every grounding
+fixture set, so hard-indexing candidates fail before registration. The synthesizer's Manhattan
+reference template now uses `selector.get('object_type', 'door')`.
+
+**Acceptance:** `pytest -q tests` **417 passed + 12 subtests**; `eval_master.py` **83/83**. The
+live selection lane used gpt-4o-mini for 14 cases: **4 retries (28.6%)**, **1 terminal schema
+rejection**, **18 total transport attempts** (below the 40-call cap), and **2/14 errors (14.3%;
+one wrong-tool compound motor choice and the terminal conditional-motor rejection)**. The artifact
+and append-only history now persist retry count/rate, terminal rejections, and actual attempts;
+infrastructure-failed runs no longer write a false live measurement.
+
 ### Motor-Clause Semantic Preservation Fix (2026-07-04)
 
 **Pressure:** live transcript — "turn left and go straight twice. then tell me what do you see"
@@ -1343,6 +1395,10 @@ Named cheap leaks (found by the 2026-07 repo diagnostic; tagged in-code with gre
   curriculum-touching (vocabulary drives grounding and the enum feeds the LLM tool schemas the
   curriculum will exercise); the 12D rule says curriculum-touching leaks precede the curriculum, so
   this one may need to land before 13C rather than waiting for Phase 14.
+- `TECH-DEBT(prompt-example-object-default)` — the generic primitive synthesizer's Manhattan
+  example safely uses `selector.get(...)` but still teaches a literal `door` fallback. Phase 14
+  should make synthesis examples object-parametric so prompt demonstrations cannot reintroduce
+  substrate vocabulary after runtime routing has become context-driven.
 - `TECH-DEBT(metric-query-dispatch-bypass)` — **closed (2026-07-03)**. `classify_utterance` had
   routed metric queries directly to `metric_query_summary`, skipping the IntentVerifier/dispatch
   chain "to avoid capability-matching regressions". The red bar

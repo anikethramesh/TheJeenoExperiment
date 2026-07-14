@@ -1,7 +1,7 @@
 """A single-action repeat phrased as a sequence ("go forward twice") must execute.
 
 The LLM legitimately classifies "go forward twice" as a motor_sequence with one canonical
-step `move_forward:2`. The dispatch parsed that step fine but rejected the whole command with
+typed step `{action: move_forward, count: 2}`. The dispatch rejected that step with
 "Could not parse motor sequence steps." because of a `< 2` step-count guard — so a valid
 single-action repeat dead-ended. A non-empty sequence must execute; only a sequence with zero
 parseable steps is unparseable. (Mirrors the sequence_instruction path, which has no such guard.)
@@ -38,7 +38,8 @@ def _motor_sequence_intent(steps):
         "concept_name": None,
         "concept_utterance": None,
         "concept_steps": None,
-        "utterance_steps": steps,
+        "utterance_steps": None,
+        "motor_steps": steps,
         "action_name": None,
         "repeat_count": None,
         "mission_steps": None,
@@ -63,7 +64,7 @@ def _session(intent):
 
 
 def test_single_step_motor_sequence_executes():
-    session = _session(_motor_sequence_intent(["move_forward:2"]))
+    session = _session(_motor_sequence_intent([{"action": "move_forward", "count": 2}]))
     try:
         command = session.command_from_llm_intent("go forward twice")
         assert command.kind == "motor_sequence_execute"
@@ -73,7 +74,10 @@ def test_single_step_motor_sequence_executes():
 
 
 def test_multi_step_motor_sequence_still_executes():
-    session = _session(_motor_sequence_intent(["turn_left:2", "move_forward:1"]))
+    session = _session(_motor_sequence_intent([
+        {"action": "turn_left", "count": 2},
+        {"action": "move_forward", "count": 1},
+    ]))
     try:
         command = session.command_from_llm_intent("turn left twice and go forward")
         assert command.kind == "motor_sequence_execute"
@@ -83,8 +87,7 @@ def test_multi_step_motor_sequence_still_executes():
 
 
 def test_empty_motor_sequence_is_rejected():
-    # No parseable steps → genuinely unparseable → clarification, not execution.
-    session = _session(_motor_sequence_intent(["not a step"]))
+    session = _session(_motor_sequence_intent([]))
     try:
         command = session.command_from_llm_intent("do the thing")
         assert command.kind != "motor_sequence_execute"

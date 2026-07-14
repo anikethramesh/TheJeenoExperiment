@@ -456,15 +456,6 @@ class TurnOrchestrator:
             usteps = list(intent.utterance_steps or [])
             if not usteps:
                 return _approved("clarification", utterance, "Please specify the task steps to execute in sequence.")
-            from .llm_compiler import normalize_motor_step
-            motor_steps = [normalize_motor_step(step) for step in usteps]
-            if all(step is not None for step in motor_steps):
-                sequence = [
-                    {"action": action, "count": count}
-                    for action, count in motor_steps
-                ]
-                station.log(f"sequence_instruction resolved as motor_sequence: {len(sequence)} actions")
-                return _approved("motor_sequence_execute", utterance, payload={"sequence": sequence})
             station.log(f"sequence_instruction: steps={usteps}")
             return _approved("sequence_execute", utterance, payload={"steps": usteps})
 
@@ -573,18 +564,12 @@ class TurnOrchestrator:
             return _approved("motor_execute", utterance, payload={"action": action, "count": count})
 
         if intent.intent_type == "motor_sequence":
-            from .llm_compiler import normalize_motor_step
-            usteps = list(intent.utterance_steps or [])
-            normalized = [normalize_motor_step(step) for step in usteps]
-            # Every step must canonicalize. A colon-less or space-form token
-            # ('turn left', 'move forward:2') is normalized, not dropped; a genuinely
-            # non-motor step fails the whole sequence into a clarification rather than
-            # executing a silent partial (the semantic-loss class we keep closing).
-            if not usteps or any(step is None for step in normalized):
+            steps = list(intent.motor_steps or [])
+            if not steps:
                 return _approved(
-                    "clarification", utterance, "Could not parse all motor sequence steps."
+                    "clarification", utterance, "No typed motor sequence steps were provided."
                 )
-            sequence = [{"action": action, "count": count} for action, count in normalized]
+            sequence = [step.as_dict() for step in steps]
             station.log(f"motor_sequence: {len(sequence)} actions")
             return _approved("motor_sequence_execute", utterance, payload={"sequence": sequence})
 

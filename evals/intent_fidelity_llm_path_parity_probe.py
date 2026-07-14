@@ -41,6 +41,7 @@ def _base_operator_intent(**overrides: Any) -> dict[str, Any]:
         "concept_utterance": None,
         "concept_steps": None,
         "utterance_steps": None,
+        "motor_steps": None,
         "action_name": None,
         "repeat_count": None,
         "mission_steps": None,
@@ -145,9 +146,12 @@ def main() -> int:
     llm_sequence = _run_llm_case(
         sequence_utterance,
         _base_operator_intent(
-            intent_type="sequence_instruction",
-            utterance_steps=["turn left twice", "go forward once"],
-            reason="LLM misclassified an all-motor chain as sequence_instruction.",
+            intent_type="motor_sequence",
+            motor_steps=[
+                {"action": "turn_left", "count": 2},
+                {"action": "move_forward", "count": 1},
+            ],
+            reason="LLM emitted canonical typed motor steps.",
         ),
     )
     smoke_sequence = _run_smoke_case(sequence_utterance)
@@ -178,7 +182,7 @@ def main() -> int:
         ),
         "forward_llm_uses_motor_plan": llm_forward["plan_type"] == "motor_control",
         "sequence_utterance_used_llm_path": len(llm_sequence["calls"]) == 1,
-        "sequence_llm_misclassification_was_normalized": (
+        "sequence_llm_typed_steps_dispatched": (
             "MOTOR SEQUENCE" in llm_sequence["response"]
             and "SEQUENCE ERROR" not in llm_sequence["response"]
             and llm_sequence["plan_type"] == "motor_control"

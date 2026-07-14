@@ -70,6 +70,7 @@ EVAL_SPECS: list[dict[str, object]] = [
     {"file": "intent_fidelity_motor_command_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
     {"file": "intent_fidelity_motor_count_probe.py", "bin": "test", "suites": ["architecture"]},
     {"file": "intent_fidelity_motor_implicit_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "intent_fidelity_motor_parse_boundary_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
     {"file": "intent_fidelity_operator_intent_probe.py", "bin": "test", "suites": ["architecture"]},
     {"file": "intent_fidelity_sequential_probe.py", "bin": "test", "suites": ["architecture"]},
     {"file": "intent_fidelity_sequence_instruction_probe.py", "bin": "test", "suites": ["architecture"]},

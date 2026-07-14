@@ -23,9 +23,11 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from jeenom.llm_compiler import LLMCompiler, normalize_motor_step
+import pytest
+
+from jeenom.llm_compiler import LLMCompiler
 from jeenom.memory import OperationalMemory
-from jeenom.schemas import OperatorIntent
+from jeenom.schemas import OperatorIntent, SchemaValidationError
 from tests.test_heterogeneous_sequence import _build_env, _make_session
 
 
@@ -56,6 +58,7 @@ def _valid_intent_payload(**overrides: Any) -> dict[str, Any]:
         "concept_utterance": None,
         "concept_steps": None,
         "utterance_steps": None,
+        "motor_steps": None,
         "action_name": None,
         "repeat_count": None,
         "mission_steps": None,
@@ -84,26 +87,28 @@ class _SeqTransport:
         return copy.deepcopy(response)
 
 
-# ── Fix 1: motor step-token canonicalization ────────────────────────────────
+# ── 13B.5n: motor steps are strict typed IR ─────────────────────────────────
 
-def test_normalize_motor_step_accepts_token_and_free_text_forms():
-    assert normalize_motor_step("turn_left:2") == ("turn_left", 2)
-    assert normalize_motor_step("move forward:2") == ("move_forward", 2)  # space+colon
-    assert normalize_motor_step("turn left") == ("turn_left", 1)          # free text
-    assert normalize_motor_step("move forward two steps") == ("move_forward", 2)
-    assert normalize_motor_step("what do you see") is None                # not motor
-
-
-def test_motor_sequence_intent_executes_all_actions_from_mixed_tokens():
-    """The baseline bug: motor_sequence with ['turn left', 'move forward:2'] must
-    dispatch BOTH actions with canonical names, not drop the colon-less turn."""
-    sess = _make_session_with_env()
-    intent = OperatorIntent(
+def test_motor_sequence_string_steps_are_schema_rejected():
+    payload = _valid_intent_payload(
         intent_type="motor_sequence",
         utterance_steps=["turn left", "move forward:2"],
-        capability_status="executable",
-        confidence=1.0,
-        reason="",
+    )
+    with pytest.raises(SchemaValidationError):
+        OperatorIntent.from_dict(payload, object_types=["door"])
+
+
+def test_motor_sequence_typed_steps_dispatch_without_parsing():
+    sess = _make_session_with_env()
+    intent = OperatorIntent.from_dict(
+        _valid_intent_payload(
+            intent_type="motor_sequence",
+            motor_steps=[
+                {"action": "turn_left", "count": 1},
+                {"action": "move_forward", "count": 2},
+            ],
+        ),
+        object_types=["door"],
     )
     cmd = sess.turn_orchestrator.dispatch(sess, intent, "turn left and go straight twice")
     assert cmd.kind == "motor_sequence_execute"
@@ -113,17 +118,16 @@ def test_motor_sequence_intent_executes_all_actions_from_mixed_tokens():
     ]
 
 
-def test_motor_sequence_with_unparseable_step_clarifies_not_partial():
-    sess = _make_session_with_env()
-    intent = OperatorIntent(
+def test_motor_sequence_action_must_be_manifest_enum():
+    payload = _valid_intent_payload(
         intent_type="motor_sequence",
-        utterance_steps=["turn left", "assemble the widget"],
-        capability_status="executable",
-        confidence=1.0,
-        reason="",
+        motor_steps=[
+            {"action": "turn_left", "count": 1},
+            {"action": "assemble_widget", "count": 1},
+        ],
     )
-    cmd = sess.turn_orchestrator.dispatch(sess, intent, "x")
-    assert cmd.kind == "clarification"
+    with pytest.raises(SchemaValidationError):
+        OperatorIntent.from_dict(payload, object_types=["door"])
 
 
 # ── Fix 2: schema-rejection retry, then clarify (no silent substitution) ─────
@@ -179,7 +183,7 @@ def test_operator_prompt_advertises_stop_predicates_and_abstention():
 
 # ── Fix 5: fabricated capability handles on read-only scene queries ─────────
 
-def test_scene_query_with_fabricated_handles_is_canonically_stripped():
+def test_scene_query_with_fabricated_handles_retries_under_declared_policy():
     """Live transcript 2026-07-14: the LLM compiled 'tell me what do you see' as a
     scene status_query but fabricated required_capabilities; the premature capability
     gate arbitrated the junk handle into missing_skills and killed the sequence.
@@ -190,12 +194,19 @@ def test_scene_query_with_fabricated_handles_is_canonically_stripped():
         _valid_intent_payload(
             status_query="scene",
             required_capabilities=["sensing.describe_scene"],  # fabricated
-        )
+        ),
+        _valid_intent_payload(status_query="scene", required_capabilities=[]),
     ])
     compiler = LLMCompiler(api_key="test-key", transport=transport)
-    intent = compiler.compile_operator_intent("tell me what do you see", memory=_memory())
+    intent = compiler.compile_operator_intent(
+        "tell me what do you see",
+        memory=_memory(),
+        capability_manifest={"primitives": {}},
+    )
     assert intent.intent_type == "status_query"
     assert intent.required_capabilities == []
+    assert transport.calls == 2
+    assert compiler.call_history[-1]["used_retry"] is True
 
 
 def test_ground_target_status_query_keeps_its_handles():
@@ -229,12 +240,20 @@ def test_history_record_captures_model_and_rate_for_comparison():
         "architecture": "incumbent-prompt-adherence (pre-ORPI-tool-routing)",
         "total_calls": 13,
         "tool_call_error_rate": 0.3846,
+        "retry_count": 3,
+        "retry_rate": 3 / 13,
+        "schema_rejection_count": 1,
+        "transport_attempt_count": 16,
         "error_decomposition": {"wrong_tool": 1, "wrong_arguments": 2},
         "source_episode": {"episode_id": "minigrid-partial-seed-0-tick-0"},
     }
     record = history_record(artifact)
     assert record["model"] == "openai/gpt-4o-mini"
     assert record["tool_call_error_rate"] == 0.3846
+    assert record["retry_count"] == 3
+    assert record["retry_rate"] == 3 / 13
+    assert record["schema_rejection_count"] == 1
+    assert record["transport_attempt_count"] == 16
     assert record["source_episode_id"] == "minigrid-partial-seed-0-tick-0"
 
 

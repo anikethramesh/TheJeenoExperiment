@@ -17,6 +17,7 @@ from .schemas import (
     ExecutionContract,
     ExecutionContext,
     MemoryUpdate,
+    MotorStep,
     OPERATOR_COLORS,
     OPERATOR_INTENT_TYPES,
     OPERATOR_REFERENCES,
@@ -425,35 +426,6 @@ def _parse_motor_sequence(
     return results
 
 
-def normalize_motor_step(step: str) -> tuple[str, int] | None:
-    """Normalize one motor-sequence step to a canonical ``(action, count)`` pair.
-
-    The LLM emits ``utterance_steps`` inconsistently: the canonical ``action:count``
-    token form (``turn_left:2``), a space+colon form (``move forward:2``), or a bare
-    free-text phrase (``turn left``, ``move forward two steps``). The runtime action
-    vocabulary is the underscore form (``move_forward``), so a raw ``split(":")`` drops
-    colon-less steps and passes space-form names the runtime rejects. This normalizes
-    all forms to a canonical action name, and returns None only when the step is not a
-    recognised motor action at all — so callers can fail loud instead of dropping it.
-    """
-    text = step.strip()
-    head, sep, tail = text.partition(":")
-    if sep:
-        action = head.strip().replace(" ", "_").lower()
-        if action not in _MOTOR_ACTION_ALIASES:
-            # Alias-form head ("go straight:2"): resolve the head like a bare motor
-            # phrase, then keep the explicit count from the token.
-            decoded = parse_motor_command(head.strip().lower())
-            action = decoded[0] if decoded is not None else ""
-        if action in _MOTOR_ACTION_ALIASES:
-            try:
-                count = max(1, int(tail.strip()))
-            except (TypeError, ValueError):
-                count = 1
-            return action, count
-    return parse_motor_command(text.lower())
-
-
 class SmokeTestCompiler(CompilerBackend):
     name = "smoke_test_compiler"
 
@@ -778,6 +750,23 @@ class SmokeTestCompiler(CompilerBackend):
             ]
             _cleaned_e = [c for c in _cleaned_e if c]
             if len(_cleaned_e) >= 2:
+                _motor_steps_e = [
+                    parse_motor_command(step, self.motor_object_terms())
+                    for step in _cleaned_e
+                ]
+                if all(step is not None for step in _motor_steps_e):
+                    return OperatorIntent(
+                        intent_type="motor_sequence",
+                        motor_steps=[
+                            MotorStep(action=action, count=count)
+                            for action, count in _motor_steps_e
+                        ],
+                        confidence=0.92,
+                        reason=(
+                            "Deterministic operator-intent fallback emitted a typed "
+                            "motor sequence."
+                        ),
+                    )
                 if all(re.match(r"^[a-z_][a-z0-9_]*$", c) for c in _cleaned_e):
                     return OperatorIntent(
                         intent_type="procedure_recall",
@@ -1911,11 +1900,13 @@ class SmokeTestCompiler(CompilerBackend):
         # Must be checked BEFORE single motor so the compound isn't truncated to one action.
         _motor_seq = _parse_motor_sequence(motor_text, self.motor_object_terms())
         if _motor_seq is not None:
-            # Encode each step as "action_name:count" in utterance_steps for lossless transport.
-            seq_steps = [f"{a}:{c}" for a, c in _motor_seq]
+            seq_steps = [
+                MotorStep(action=action, count=count)
+                for action, count in _motor_seq
+            ]
             return OperatorIntent(
                 intent_type="motor_sequence",
-                utterance_steps=seq_steps,
+                motor_steps=seq_steps,
                 confidence=0.92,
                 reason=f"Multi-motor sequence: {len(_motor_seq)} actions.",
             )
@@ -2164,8 +2155,10 @@ class LLMCompiler(CompilerBackend):
                 "field listing the exact capability handles needed. Use the handle names "
                 "exactly as they appear in the capability_manifest (e.g. "
                 "'grounding.closest_door.manhattan.agent', 'task.go_to_object.door'). "
-                "Include any handle the intent needs even if it is NOT in the manifest — the "
-                "station's CapabilityMatcher will classify it as missing_skills. "
+                "Never invent a handle that is absent from the manifest. The manifest also "
+                "declares unsupported and synthesizable capabilities, so select their exact "
+                "declared handles when applicable. If no declared handle expresses the "
+                "request, emit unsupported rather than fabricating one. "
                 "No weakening: grounding.closest_door does NOT satisfy legacy grounding.ranked_doors; "
                 "grounding.closest_door does NOT satisfy grounding.nth_closest_door; "
                 "task.go_to_object does NOT satisfy task.pickup. "
@@ -2273,8 +2266,11 @@ class LLMCompiler(CompilerBackend):
                 "RawMotorTicket before execution. "
                 "When the operator issues a sequence made only of direct motor actions — e.g. "
                 "'turn left twice and go forward once', 'turn right then move forward two "
-                "steps' — emit intent_type='motor_sequence' and encode utterance_steps as "
-                "['action_name:count', ...], for example ['turn_left:2','move_forward:1']. "
+                "steps' — emit intent_type='motor_sequence', set utterance_steps=null, and "
+                "encode motor_steps as typed objects, for example "
+                "[{action:'turn_left',count:2},{action:'move_forward',count:1}]. Each action "
+                "must be an exact action enum from the tool schema; never put free-text "
+                "motor clauses in motor_steps. "
                 "Do not emit sequence_instruction for all-motor sequences. "
                 "Set required_capabilities=[]. "
                 "When the operator combines MULTIPLE DISTINCT steps of DIFFERENT kinds in one "
@@ -2339,6 +2335,7 @@ class LLMCompiler(CompilerBackend):
                 active_claims_summary=active_claims_summary,
                 pending_proposal=pending_proposal,
             ),
+            capability_manifest=capability_manifest,
         )
 
     def compile_procedure(self, task: TaskRequest, available_task_primitives, memory) -> ProcedureRecipe:
@@ -2477,6 +2474,7 @@ class LLMCompiler(CompilerBackend):
         user_payload: dict[str, Any],
         fallback_call: Callable[[], Any],
         allowed_primitive_names: set[str] | None = None,
+        capability_manifest: dict[str, Any] | None = None,
     ):
         if self.fallback_reason:
             self.record_call(
@@ -2536,7 +2534,10 @@ class LLMCompiler(CompilerBackend):
                 parsed = parser(raw_data)
                 if allowed_primitive_names is not None:
                     self._validate_compiler_primitives(parsed, allowed_primitive_names)
-                parsed = self._normalize_compiler_output(parsed)
+                parsed = self._normalize_compiler_output(
+                    parsed,
+                    capability_manifest=capability_manifest,
+                )
             except Exception as exc:  # noqa: BLE001 - schema/parse rejection
                 last_schema_error = exc
                 if attempt == 0:
@@ -2579,7 +2580,12 @@ class LLMCompiler(CompilerBackend):
             "schema, with no other text."
         )
 
-    def _normalize_compiler_output(self, parsed):
+    def _normalize_compiler_output(
+        self,
+        parsed,
+        *,
+        capability_manifest: dict[str, Any] | None = None,
+    ):
         if isinstance(parsed, TaskRequest):
             parsed.source = self.name
             return parsed
@@ -2589,25 +2595,58 @@ class LLMCompiler(CompilerBackend):
             parsed.validated = True
             return parsed
         if isinstance(parsed, OperatorIntent):
-            # Canonical repair (answer-field-alias precedent): a read-only station
-            # query (scene/status/help/concepts/...) has no manifest requirements by
-            # definition — it answers from the station's own summaries. The model
-            # sometimes fabricates a plausible-looking handle here, and the premature
-            # capability gate would arbitrate the junk into missing_skills and kill
-            # the turn. Grounded queries (a grounding plan or selector) keep theirs.
-            if (
-                parsed.intent_type == "status_query"
-                and parsed.grounding_query_plan is None
-                and parsed.target_selector is None
-                and parsed.required_capabilities
-            ):
-                self.log(
-                    "stripping fabricated capability handles from read-only "
-                    f"status_query: {parsed.required_capabilities}"
-                )
-                parsed.required_capabilities = []
+            self._validate_operator_capability_policy(
+                parsed,
+                capability_manifest=capability_manifest,
+            )
             return parsed
         return parsed
+
+    @staticmethod
+    def _manifest_capability_handles(
+        capability_manifest: dict[str, Any],
+    ) -> set[str]:
+        primitives = capability_manifest.get("primitives") or {}
+        entries: list[Any] = []
+        if isinstance(primitives, dict):
+            for layer_entries in primitives.values():
+                if isinstance(layer_entries, list):
+                    entries.extend(layer_entries)
+        elif isinstance(primitives, list):
+            entries.extend(primitives)
+        return {
+            str(entry["name"])
+            for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+        }
+
+    def _validate_operator_capability_policy(
+        self,
+        intent: OperatorIntent,
+        *,
+        capability_manifest: dict[str, Any] | None,
+    ) -> None:
+        required = list(intent.required_capabilities)
+        nested_required = list(
+            (intent.grounding_query_plan or {}).get("required_capabilities") or []
+        )
+        declared_required = required + nested_required
+
+        if intent.required_capability_policy == "none" and declared_required:
+            raise SchemaValidationError(
+                f"{intent.intent_type}/{intent.status_query} declares no capability "
+                f"requirements, but emitted: {declared_required}"
+            )
+
+        if capability_manifest is None:
+            return
+        manifest_handles = self._manifest_capability_handles(capability_manifest)
+        unknown = sorted(set(declared_required) - manifest_handles)
+        if unknown:
+            raise SchemaValidationError(
+                "required_capabilities contains handles absent from the manifest: "
+                + ", ".join(unknown)
+            )
 
     def _validate_compiler_primitives(self, parsed, allowed: set[str]) -> None:
         if isinstance(parsed, ProcedureRecipe):

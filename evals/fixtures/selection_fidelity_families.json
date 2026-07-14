@@ -24,7 +24,10 @@
       "intent_type": "motor_sequence",
       "required_capabilities": [],
       "arguments": {
-        "utterance_steps": ["turn_left:1", "move_forward:2"]
+        "motor_steps": [
+          {"action": "turn_left", "count": 1},
+          {"action": "move_forward", "count": 2}
+        ]
       }
     },
     "utterances": [

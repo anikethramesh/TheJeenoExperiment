@@ -46,6 +46,10 @@ def history_record(artifact: dict[str, Any]) -> dict[str, Any]:
         "architecture": artifact.get("architecture"),
         "total_calls": artifact.get("total_calls"),
         "tool_call_error_rate": artifact.get("tool_call_error_rate"),
+        "retry_count": artifact.get("retry_count"),
+        "retry_rate": artifact.get("retry_rate"),
+        "schema_rejection_count": artifact.get("schema_rejection_count"),
+        "transport_attempt_count": artifact.get("transport_attempt_count"),
         "error_decomposition": artifact.get("error_decomposition"),
         "source_episode_id": (artifact.get("source_episode") or {}).get("episode_id"),
     }
@@ -134,6 +138,7 @@ def main() -> int:
                 "passing episode did not derive all compiler prompt surfaces"
             )
 
+        compiler_history_start = len(getattr(session.compiler, "call_history", []))
         for case in cases:
             prior_calls = len(getattr(session.compiler, "call_history", []))
             try:
@@ -183,9 +188,23 @@ def main() -> int:
             results.append({**case, "score": score})
 
         summary = aggregate_selection_results(results)
+        compile_records = [
+            call
+            for call in getattr(session.compiler, "call_history", [])[compiler_history_start:]
+            if call.get("method_name") == "compile_operator_intent"
+        ]
+        retry_count = sum(
+            bool(call.get("used_retry") or call.get("schema_rejected"))
+            for call in compile_records
+        )
+        schema_rejection_count = sum(
+            bool(call.get("schema_rejected")) for call in compile_records
+        )
+        transport_attempt_count = len(compile_records) + retry_count
+        metrics["within_live_call_cap"] = transport_attempt_count <= CALL_CAP
         artifact = {
             "architecture": ARCHITECTURE_LABEL,
-            "scoring": "behavioural (decoded actions, not token spelling)",
+            "scoring": "behavioural over canonical typed motor actions",
             "status": "measured",
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "model": getattr(session.compiler, "model", None),
@@ -195,21 +214,36 @@ def main() -> int:
                 **episode.params,
             },
             "representation_premise": premise_metrics,
+            "retry_count": retry_count,
+            "retry_rate": retry_count / len(cases) if cases else 0.0,
+            "schema_rejection_count": schema_rejection_count,
+            "transport_attempt_count": transport_attempt_count,
             **summary,
             "results": results,
         }
-        BASELINE_PATH.write_text(
-            json.dumps(artifact, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
+        valid_live_run = (
+            metrics["within_live_call_cap"]
+            and metrics["lifted_representation_premise_holds"]
+            and metrics["all_calls_reached_live_backend"]
+            and not details["infrastructure_errors"]
         )
-        with HISTORY_PATH.open("a", encoding="utf-8") as history:
-            history.write(json.dumps(history_record(artifact), sort_keys=True) + "\n")
-        metrics["baseline_artifact_written"] = True
+        if valid_live_run:
+            BASELINE_PATH.write_text(
+                json.dumps(artifact, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            with HISTORY_PATH.open("a", encoding="utf-8") as history:
+                history.write(json.dumps(history_record(artifact), sort_keys=True) + "\n")
+            metrics["baseline_artifact_written"] = True
         details.update(
             {
                 "source_episode": episode.episode_id,
                 "representation_details": premise_details,
                 "selection_summary": summary,
+                "retry_count": retry_count,
+                "retry_rate": artifact["retry_rate"],
+                "schema_rejection_count": schema_rejection_count,
+                "transport_attempt_count": transport_attempt_count,
                 "baseline_path": str(BASELINE_PATH),
             }
         )

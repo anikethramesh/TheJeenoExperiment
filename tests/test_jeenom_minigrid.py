@@ -1850,7 +1850,7 @@ class JeenomMiniGridTests(unittest.TestCase):
             calls.append(request)
             self.assertEqual(request["method_name"], "compile_operator_intent")
             return {
-                "intent_type": "sequence_instruction",
+                "intent_type": "motor_sequence",
                 "canonical_instruction": None,
                 "task_type": None,
                 "target": None,
@@ -1866,11 +1866,15 @@ class JeenomMiniGridTests(unittest.TestCase):
                 "required_capabilities": [],
                 "clear_memory": False,
                 "confidence": 1.0,
-                "reason": "LLM emitted all-motor sequence as sequence_instruction.",
+                "reason": "LLM emitted canonical typed motor sequence.",
                 "concept_name": None,
                 "concept_utterance": None,
                 "concept_steps": None,
-                "utterance_steps": ["turn left twice", "go forward once"],
+                "utterance_steps": None,
+                "motor_steps": [
+                    {"action": "turn_left", "count": 2},
+                    {"action": "move_forward", "count": 1},
+                ],
                 "action_name": None,
                 "repeat_count": None,
                 "mission_steps": None,

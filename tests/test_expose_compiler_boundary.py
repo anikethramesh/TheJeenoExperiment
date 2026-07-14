@@ -332,19 +332,15 @@ class TestHallucinatedHandleIsBlocked(unittest.TestCase):
             f"Response: {response[:400]}",
         )
 
-    def test_hallucinated_handle_sets_missing_skills_status(self):
-        """ReadinessGraph must report missing_skills (or similar) for unknown handle."""
+    def test_hallucinated_handle_is_schema_rejected_before_readiness(self):
+        """Manifest-invalid handles reject→retry→clarify before plan construction."""
         session = _make_session(_llm_compiler(_transport_hallucinated_handle))
         session.handle_utterance("what do you see")
-        session.handle_utterance("go to the mystery door")
+        response = session.handle_utterance("go to the mystery door")
 
-        graph_status = getattr(session.last_readiness_graph, "graph_status", None)
-        self.assertIn(
-            graph_status,
-            {"missing_skills", "unsupported", "needs_clarification"},
-            f"ReadinessGraph did not block hallucinated handle from LLM.\n"
-            f"graph_status={graph_status}",
-        )
+        self.assertIn("REQUEST NOT COMPILED", response)
+        self.assertIsNone(session.last_readiness_graph)
+        self.assertTrue(session.compiler.call_history[-1]["schema_rejected"])
 
 
 class TestSilentFallbackIsObservable(unittest.TestCase):

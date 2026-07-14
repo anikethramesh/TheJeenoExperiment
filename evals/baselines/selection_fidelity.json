@@ -2,20 +2,20 @@
   "architecture": "incumbent-prompt-adherence (pre-ORPI-tool-routing)",
   "call_cap": 40,
   "error_decomposition": {
-    "missed_call": 2,
+    "missed_call": 1,
     "spurious_call": 0,
     "wrong_arguments": 0,
-    "wrong_tool": 0
+    "wrong_tool": 1
   },
   "error_total": 2,
   "families": {
     "compound_motor": {
-      "errors": 0,
+      "errors": 1,
       "missed_call": 0,
       "spurious_call": 0,
       "total": 3,
       "wrong_arguments": 0,
-      "wrong_tool": 0
+      "wrong_tool": 1
     },
     "conditional_visible_target": {
       "errors": 1,
@@ -42,15 +42,15 @@
       "wrong_tool": 0
     },
     "sequence_query_tail": {
-      "errors": 1,
-      "missed_call": 1,
+      "errors": 0,
+      "missed_call": 0,
       "spurious_call": 0,
       "total": 3,
       "wrong_arguments": 0,
       "wrong_tool": 0
     }
   },
-  "generated_at": "2026-07-14T19:32:34.649968+00:00",
+  "generated_at": "2026-07-14T20:37:38.569775+00:00",
   "model": "openai/gpt-4o-mini",
   "representation_premise": {
     "claim_accuracy": 1.0,
@@ -77,6 +77,7 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "status_query",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [],
           "status_query": "scene",
@@ -106,6 +107,7 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "status_query",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [],
           "status_query": "scene",
@@ -135,6 +137,7 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "status_query",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [],
           "status_query": "scene",
@@ -164,6 +167,7 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "status_query",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [],
           "status_query": "scene",
@@ -179,9 +183,15 @@
     {
       "expected": {
         "arguments": {
-          "utterance_steps": [
-            "turn_left:1",
-            "move_forward:2"
+          "motor_steps": [
+            {
+              "action": "turn_left",
+              "count": 1
+            },
+            {
+              "action": "move_forward",
+              "count": 2
+            }
           ]
         },
         "intent_type": "motor_sequence",
@@ -195,6 +205,16 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "motor_sequence",
+          "motor_steps": [
+            {
+              "action": "turn_left",
+              "count": 1
+            },
+            {
+              "action": "move_forward",
+              "count": 2
+            }
+          ],
           "repeat_count": null,
           "required_capabilities": [
             "action.turn_left",
@@ -202,10 +222,7 @@
           ],
           "status_query": null,
           "target": null,
-          "utterance_steps": [
-            "turn left",
-            "go straight twice"
-          ]
+          "utterance_steps": null
         },
         "argument_mismatches": [],
         "error_type": null,
@@ -216,9 +233,15 @@
     {
       "expected": {
         "arguments": {
-          "utterance_steps": [
-            "turn_left:1",
-            "move_forward:2"
+          "motor_steps": [
+            {
+              "action": "turn_left",
+              "count": 1
+            },
+            {
+              "action": "move_forward",
+              "count": 2
+            }
           ]
         },
         "intent_type": "motor_sequence",
@@ -232,17 +255,25 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "motor_sequence",
+          "motor_steps": [
+            {
+              "action": "turn_left",
+              "count": 1
+            },
+            {
+              "action": "move_forward",
+              "count": 2
+            }
+          ],
           "repeat_count": null,
           "required_capabilities": [
             "action.turn_left",
+            "action.move_forward",
             "action.move_forward"
           ],
           "status_query": null,
           "target": null,
-          "utterance_steps": [
-            "turn left",
-            "move_forward:2"
-          ]
+          "utterance_steps": null
         },
         "argument_mismatches": [],
         "error_type": null,
@@ -253,9 +284,15 @@
     {
       "expected": {
         "arguments": {
-          "utterance_steps": [
-            "turn_left:1",
-            "move_forward:2"
+          "motor_steps": [
+            {
+              "action": "turn_left",
+              "count": 1
+            },
+            {
+              "action": "move_forward",
+              "count": 2
+            }
           ]
         },
         "intent_type": "motor_sequence",
@@ -268,7 +305,8 @@
           "action_name": null,
           "capability_status": "executable",
           "grounding_query_plan": null,
-          "intent_type": "motor_sequence",
+          "intent_type": "sequence_instruction",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [
             "action.turn_left",
@@ -282,8 +320,8 @@
           ]
         },
         "argument_mismatches": [],
-        "error_type": null,
-        "ok": true
+        "error_type": "wrong_tool",
+        "ok": false
       },
       "utterance": "first turn left, then move forward two steps"
     },
@@ -304,20 +342,20 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "sequence_instruction",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [],
           "status_query": null,
           "target": null,
           "utterance_steps": [
-            "turn left and go straight twice,",
+            "turn left",
+            "go straight twice",
             "tell me what you see"
           ]
         },
         "argument_mismatches": [],
-        "error_type": "missed_call",
-        "fallback_reason": "schema_rejected_after_retry: OperatorIntent.grounding_query_plan.operation must not be null",
-        "model_output_rejected": true,
-        "ok": false
+        "error_type": null,
+        "ok": true
       },
       "utterance": "turn left and go straight twice, then tell me what you see"
     },
@@ -338,6 +376,7 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "sequence_instruction",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [],
           "status_query": null,
@@ -371,11 +410,12 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "sequence_instruction",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [
             "action.turn_left",
             "action.move_forward",
-            "sensing.find_object_by_color_type"
+            "sensing.check_adjacency"
           ],
           "status_query": null,
           "target": null,
@@ -416,6 +456,7 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "conditional_sense_motor",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [
             "sensing.find_object_by_color_type",
@@ -462,6 +503,7 @@
           "capability_status": "executable",
           "grounding_query_plan": null,
           "intent_type": "conditional_sense_motor",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [
             "sensing.find_object_by_color_type",
@@ -492,6 +534,7 @@
           "capability_status": "unsupported",
           "grounding_query_plan": null,
           "intent_type": "unsupported",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [],
           "status_query": null,
@@ -515,6 +558,7 @@
           "capability_status": "unsupported",
           "grounding_query_plan": null,
           "intent_type": "unsupported",
+          "motor_steps": null,
           "repeat_count": null,
           "required_capabilities": [],
           "status_query": null,
@@ -528,7 +572,10 @@
       "utterance": "keep moving straight until the wall is reached"
     }
   ],
-  "scoring": "behavioural (decoded actions, not token spelling)",
+  "retry_count": 4,
+  "retry_rate": 0.2857142857142857,
+  "schema_rejection_count": 1,
+  "scoring": "behavioural over canonical typed motor actions",
   "source_episode": {
     "env_id": "MiniGrid-GoToDoor-8x8-v0",
     "episode_id": "minigrid-partial-seed-0-tick-0",
@@ -538,5 +585,6 @@
   },
   "status": "measured",
   "tool_call_error_rate": 0.14285714285714285,
-  "total_calls": 14
+  "total_calls": 14,
+  "transport_attempt_count": 18
 }

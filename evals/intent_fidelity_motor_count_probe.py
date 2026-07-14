@@ -11,7 +11,7 @@ Checks:
   count_digit               — 'move forward 4 times' → repeat_count=4
   count_default_one         — 'go straight' → repeat_count=1
   smoke_seq_two_actions     — 'turn right once, and go straight two times' → motor_sequence
-  smoke_seq_steps_count     — motor_sequence utterance_steps has 2 entries
+  smoke_seq_steps_count     — motor_sequence motor_steps has 2 entries
   smoke_seq_first_action    — first step encodes turn_right
   smoke_seq_second_action   — second step encodes move_forward
   smoke_seq_first_count     — first step count=1
@@ -43,12 +43,6 @@ from minigrid.wrappers import FullyObsWrapper
 from jeenom.llm_compiler import SmokeTestCompiler
 from jeenom.memory import OperationalMemory
 from jeenom.operator_station import OperatorStationSession
-
-
-def _decode_motor_step(step: str) -> tuple[str, int]:
-    """Parse 'action_name:count' encoded step from motor_sequence utterance_steps."""
-    parts = step.split(":", 1)
-    return parts[0], int(parts[1])
 
 
 def main() -> int:
@@ -98,15 +92,13 @@ def main() -> int:
         "turn right once, and go straight two times", memory=memory
     )
     metrics["smoke_seq_two_actions"] = i6.intent_type == "motor_sequence"
-    steps = list(i6.utterance_steps or [])
+    steps = list(i6.motor_steps or [])
     metrics["smoke_seq_steps_count"] = len(steps) == 2
     if len(steps) == 2:
-        a0, c0 = _decode_motor_step(steps[0])
-        a1, c1 = _decode_motor_step(steps[1])
-        metrics["smoke_seq_first_action"] = a0 == "turn_right"
-        metrics["smoke_seq_second_action"] = a1 == "move_forward"
-        metrics["smoke_seq_first_count"] = c0 == 1
-        metrics["smoke_seq_second_count"] = c1 == 2
+        metrics["smoke_seq_first_action"] = steps[0].action == "turn_right"
+        metrics["smoke_seq_second_action"] = steps[1].action == "move_forward"
+        metrics["smoke_seq_first_count"] = steps[0].count == 1
+        metrics["smoke_seq_second_count"] = steps[1].count == 2
     else:
         metrics["smoke_seq_first_action"] = False
         metrics["smoke_seq_second_action"] = False

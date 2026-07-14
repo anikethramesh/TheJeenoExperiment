@@ -59,6 +59,7 @@ def _base_operator_intent(**overrides: Any) -> dict[str, Any]:
         "concept_utterance": None,
         "concept_steps": None,
         "utterance_steps": None,
+        "motor_steps": None,
         "action_name": None,
         "repeat_count": None,
         "mission_steps": None,
@@ -282,26 +283,14 @@ def main() -> int:
             llm_payloads={
                 "can you turn left twice and go forward once": _base_operator_intent(
                     intent_type="motor_sequence",
-                    utterance_steps=["turn_left:2", "move_forward:1"],
+                    motor_steps=[
+                        {"action": "turn_left", "count": 2},
+                        {"action": "move_forward", "count": 1},
+                    ],
                     reason="LLM emitted the explicit motor_sequence shape.",
                 )
             },
             expected_primary_intent="motor_sequence",
-            expected_command_kind="motor_sequence_execute",
-            response_contains="MOTOR SEQUENCE",
-            compare_pose=True,
-        ),
-        MatrixCase(
-            name="motor_sequence_misclassified",
-            utterance="turn left twice then go forward once",
-            llm_payloads={
-                "turn left twice then go forward once": _base_operator_intent(
-                    intent_type="sequence_instruction",
-                    utterance_steps=["turn left twice", "go forward once"],
-                    reason="LLM emitted task sequence shape for an all-motor chain.",
-                )
-            },
-            expected_primary_intent="sequence_instruction",
             expected_command_kind="motor_sequence_execute",
             response_contains="MOTOR SEQUENCE",
             compare_pose=True,
