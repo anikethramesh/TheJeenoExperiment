@@ -8,9 +8,15 @@ from . import fingerprint as _fp
 from .capability_registry import CapabilityRegistry
 from .planning_semantics import PlanningSemantics, default_planning_semantics
 from .readiness_graph import evaluate_request_plan
-from .request_planner import build_request_plan
+from .request_planner import (
+    build_control_flow_request_plan,
+    build_mission_request_plan,
+    build_request_plan,
+)
 from .schemas import (
     MissionContract,
+    MissionContractRequest,
+    MissionPlanRequest,
     MissionExecutionPlan,
     OperatorIntent,
     ProcedureRecipe,
@@ -509,22 +515,19 @@ class MissionCortex:
         )
         return plan, graph
 
-    def plan_conditional_evidence_action(
+    def plan_mission_contract(
         self,
-        intent: OperatorIntent,
+        request: MissionContractRequest,
         *,
         utterance: str,
         active_claims: StationActiveClaims | None,
         claims_valid: bool,
         environment_identity: Any,
     ) -> MissionExecutionPlan:
-        """Build the typed mission that binds one Sense primitive to one Spine command."""
-        if intent.intent_type != "conditional_sense_motor":
-            raise ValueError("Conditional evidence planning requires conditional_sense_motor")
-        target = dict(intent.target or {})
-        action_name = str(intent.action_name or "")
-        if not target.get("color") or not target.get("object_type") or not action_name:
-            raise ValueError("Conditional evidence mission requires target and action")
+        """Materialize and authorize a compiler-selected mission contract directly."""
+        target = dict(request.target or {})
+        action_name = request.action_name
+        termination_policy = request.termination_policy
 
         procedure = ProcedureRecipe(
             task_type="act_until_evidence",
@@ -538,23 +541,19 @@ class MissionCortex:
             ),
         )
         params = {
-            "color": target["color"],
-            "object_type": target["object_type"],
+            "color": target.get("color"),
+            "object_type": target.get("object_type"),
             "action_name": action_name,
-            "stop_claim": "target_visible",
-            "stop_value": True,
+            "termination_policy": termination_policy.as_dict(),
         }
-        required = [
-            "sensing.find_object_by_color_type",
-            f"action.{action_name}",
-            "task.act_until_evidence",
-        ]
+        required = list(request.required_capabilities)
         mission_id = _mission_id_for(utterance, "|".join(required))
         contract = MissionContract(
             mission_id=mission_id,
             description=utterance,
             task_sequence=[utterance],
-            success_condition="target_visible",
+            success_condition="typed_termination_policy",
+            termination_policy=termination_policy,
             abort_on_failure=True,
             risk_tier="operator_authorized",
             cadence="control",
@@ -562,10 +561,9 @@ class MissionCortex:
             params=params,
             required_capabilities=required,
         )
-        plan = build_request_plan(
+        plan = build_mission_request_plan(
             utterance,
-            intent,
-            active_claims_summary=None,
+            request,
             environment_identity=environment_identity,
             planning_semantics=self.planning_semantics,
         )
@@ -586,7 +584,59 @@ class MissionCortex:
                 "original_utterance": utterance,
                 "sense_primitive": "sensing.find_object_by_color_type",
                 "action_primitive": f"action.{action_name}",
-                "stop_claim": "target_visible",
+                "termination_policy": termination_policy.as_dict(),
+            },
+        )
+
+    def plan_control_flow_mission(
+        self,
+        request: MissionPlanRequest,
+        *,
+        utterance: str,
+        active_claims: StationActiveClaims | None,
+        claims_valid: bool,
+        environment_identity: Any,
+    ) -> MissionExecutionPlan:
+        """Validate and materialize a compiler-authored typed mission graph."""
+        required = request.required_capabilities_for(self.planning_semantics)
+        mission_id = _mission_id_for(utterance, "|".join(required))
+        contract = MissionContract(
+            mission_id=mission_id,
+            description=utterance,
+            task_sequence=[utterance],
+            success_condition="control_flow_complete",
+            abort_on_failure=True,
+            risk_tier="operator_authorized",
+            cadence="control",
+            procedure=None,
+            params={},
+            required_capabilities=required,
+            control_flow=request,
+        )
+        plan = build_control_flow_request_plan(
+            utterance,
+            request,
+            environment_identity=environment_identity,
+            planning_semantics=self.planning_semantics,
+        )
+        graph = evaluate_request_plan(
+            plan,
+            registry=self.registry,
+            active_claims=active_claims,
+            claims_valid=claims_valid,
+            environment_identity=environment_identity,
+        )
+        return MissionExecutionPlan(
+            mission_id=mission_id,
+            description=utterance,
+            request_plan=plan,
+            readiness_graph=graph,
+            mission_contract=contract,
+            provenance={
+                "original_utterance": utterance,
+                "mission_kind": request.mission_kind,
+                "entry_node": request.entry_node,
+                "required_capabilities": required,
             },
         )
 

@@ -47,8 +47,6 @@ def _llm_sequence_instruction_payload() -> dict[str, Any]:
             {"action": "turn_left", "count": 2},
             {"action": "move_forward", "count": 1},
         ],
-        "action_name": None,
-        "repeat_count": None,
         "mission_steps": None,
         "selection_objective": None,
         "steering_directive": None,

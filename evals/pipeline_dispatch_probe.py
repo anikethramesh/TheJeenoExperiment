@@ -24,9 +24,7 @@ _EXPECTED_MAPPING: dict[str, str] = {
     "primitive_definition": "provenance",
     "knowledge_update": "provenance",
     "task_instruction": "action",
-    "motor_command": "action",
     "motor_sequence": "action",
-    "conditional_sense_motor": "action",
     "mission_contract": "action",
     "reset": "control",
     "quit": "control",
@@ -42,7 +40,7 @@ def main() -> int:
     details: dict[str, Any] = {}
 
     try:
-        from jeenom.schemas import OperatorIntent, OPERATOR_INTENT_TYPES
+        from jeenom.schemas import MotorStep, OperatorIntent, OPERATOR_INTENT_TYPES
         from jeenom.turn_orchestrator import TurnOrchestrator
     except Exception as exc:
         details["import_error"] = f"{type(exc).__name__}: {exc}"
@@ -119,7 +117,10 @@ def main() -> int:
             # provenance
             OperatorIntent(intent_type="knowledge_update", knowledge_update={}),
             # action
-            OperatorIntent(intent_type="motor_command", action_name="move_forward", repeat_count=1),
+            OperatorIntent(
+                intent_type="motor_sequence",
+                motor_steps=[MotorStep(action="move_forward", count=1)],
+            ),
         ]
         for sample_intent in non_control_samples:
             session.last_readiness_graph = None

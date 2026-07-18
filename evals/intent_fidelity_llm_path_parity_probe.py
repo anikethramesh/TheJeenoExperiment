@@ -42,8 +42,6 @@ def _base_operator_intent(**overrides: Any) -> dict[str, Any]:
         "concept_steps": None,
         "utterance_steps": None,
         "motor_steps": None,
-        "action_name": None,
-        "repeat_count": None,
         "mission_steps": None,
         "selection_objective": None,
         "steering_directive": None,
@@ -134,9 +132,8 @@ def main() -> int:
     llm_forward = _run_llm_case(
         forward_utterance,
         _base_operator_intent(
-            intent_type="motor_command",
-            action_name="move_forward",
-            repeat_count=2,
+            intent_type="motor_sequence",
+            motor_steps=[{"action": "move_forward", "count": 2}],
             reason="LLM parsed a direct motor command.",
         ),
     )
@@ -180,7 +177,7 @@ def main() -> int:
             and "MOTOR COMPLETE" in smoke_forward["response"]
             and llm_forward["pose"] == smoke_forward["pose"]
         ),
-        "forward_llm_uses_motor_plan": llm_forward["plan_type"] == "motor_control",
+        "forward_llm_uses_typed_motor_plan": llm_forward["plan_type"] == "motor_control",
         "sequence_utterance_used_llm_path": len(llm_sequence["calls"]) == 1,
         "sequence_llm_typed_steps_dispatched": (
             "MOTOR SEQUENCE" in llm_sequence["response"]

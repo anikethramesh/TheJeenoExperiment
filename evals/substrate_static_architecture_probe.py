@@ -153,6 +153,51 @@ def main() -> int:
         and "bypasses task planning" not in schema_text
     )
 
+    # 13B.6 ingress: conditional missions are a separate narrow compiler tool and
+    # must not detour through the catch-all OperatorIntent representation.
+    direct_mission_files = (
+        "jeenom/schemas.py",
+        "jeenom/llm_compiler.py",
+        "jeenom/mission_cortex.py",
+        "jeenom/request_planner.py",
+        "jeenom/turn_orchestrator.py",
+        "jeenom/operator_station.py",
+    )
+    legacy_mission_hits = [
+        rel_path
+        for rel_path in direct_mission_files
+        if "conditional_sense_motor" in ast_source(rel_path)
+    ]
+    metrics["conditional_mission_has_no_operator_intent_detour"] = not legacy_mission_hits
+    details["conditional_mission_legacy_hits"] = legacy_mission_hits
+
+    operator_schema = schemas.operator_intent_json_schema(object_types=["door"])
+    mission_schema = schemas.mission_contract_request_json_schema(object_types=["door"])
+    forbidden_general_fields = {
+        "action_name",
+        "repeat_count",
+        "termination_policy",
+    } & set(operator_schema["properties"])
+    metrics["general_intent_schema_excludes_mission_fields"] = not forbidden_general_fields
+    details["general_intent_mission_fields"] = sorted(forbidden_general_fields)
+    metrics["mission_ingress_schema_is_narrow"] = (
+        set(mission_schema["properties"])
+        == {
+            "mission_kind",
+            "action_name",
+            "target",
+            "success_conditions",
+            "success_action_outcomes",
+            "limits",
+            "confidence",
+            "reason",
+        }
+        and mission_schema.get("additionalProperties") is False
+    )
+    metrics["mission_contract_request_schema_type_exists"] = hasattr(
+        schemas, "MissionContractRequest"
+    )
+
     # ── Op 1+2: import partition discipline ─────────────────────────────────
     from harness import ROOT as _ROOT
     import ast as _ast

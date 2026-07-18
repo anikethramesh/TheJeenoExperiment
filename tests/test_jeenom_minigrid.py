@@ -1875,8 +1875,6 @@ class JeenomMiniGridTests(unittest.TestCase):
                     {"action": "turn_left", "count": 2},
                     {"action": "move_forward", "count": 1},
                 ],
-                "action_name": None,
-                "repeat_count": None,
                 "mission_steps": None,
                 "selection_objective": None,
                 "steering_directive": None,

@@ -59,8 +59,6 @@ def _valid_intent_payload(**overrides: Any) -> dict[str, Any]:
         "concept_steps": None,
         "utterance_steps": None,
         "motor_steps": None,
-        "action_name": None,
-        "repeat_count": None,
         "mission_steps": None,
         "selection_objective": None,
         "steering_directive": None,
@@ -244,6 +242,9 @@ def test_history_record_captures_model_and_rate_for_comparison():
         "retry_rate": 3 / 13,
         "schema_rejection_count": 1,
         "transport_attempt_count": 16,
+        "architecture_violation_total": 2,
+        "behavior_error_total": 3,
+        "conformance_error_total": 4,
         "error_decomposition": {"wrong_tool": 1, "wrong_arguments": 2},
         "source_episode": {"episode_id": "minigrid-partial-seed-0-tick-0"},
     }
@@ -254,6 +255,9 @@ def test_history_record_captures_model_and_rate_for_comparison():
     assert record["retry_rate"] == 3 / 13
     assert record["schema_rejection_count"] == 1
     assert record["transport_attempt_count"] == 16
+    assert record["architecture_violation_total"] == 2
+    assert record["behavior_error_total"] == 3
+    assert record["conformance_error_total"] == 4
     assert record["source_episode_id"] == "minigrid-partial-seed-0-tick-0"
 
 

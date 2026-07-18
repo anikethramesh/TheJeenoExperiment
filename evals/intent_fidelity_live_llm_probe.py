@@ -32,9 +32,7 @@ SEED = 42
 # behavior, not an LLM-fidelity property.
 CASES = [
     ("go to the red door", {"task_instruction"}),
-    # "N steps" is legitimately either a repeated motor_command or a motor_sequence — both
-    # are valid motor tool-calls. The probe verifies a sensible motor decision, not which.
-    ("go straight for 3 steps", {"motor_command", "motor_sequence"}),
+    ("go straight for 3 steps", {"motor_sequence"}),
     ("pick up the red key", {"unsupported"}),
 ]
 

@@ -734,7 +734,10 @@ def run_episode(
             loop_record["compiler_call_count_so_far"] = len(compiler.call_history)
             loop_records.append(loop_record)
 
-            if cortex.execution_state["task_complete"] or report.status == "failed":
+            if (
+                cortex.execution_state["task_complete"]
+                or cortex.execution_state.get("task_failed")
+            ):
                 break
 
         memory_updates = cortex.finalize()

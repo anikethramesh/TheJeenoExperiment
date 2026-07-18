@@ -3,6 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .schemas import ActionOutcome, ActionPreflight
+
+
+_DIR_TO_VEC = {
+    0: (1, 0),
+    1: (0, 1),
+    2: (-1, 0),
+    3: (0, -1),
+}
+
 
 @dataclass
 class Observation:
@@ -98,6 +108,175 @@ class MiniGridAdapter:
         self.obs = self._annotate_observation(self.obs)
         observation = Observation(raw=self.obs, step_count=self.step_count)
         return observation, reward, terminated, truncated, info
+
+    def _front_position(self) -> tuple[int, int] | None:
+        raw_env = self.env.unwrapped
+        agent_pos = getattr(raw_env, "agent_pos", None)
+        if agent_pos is None:
+            return None
+        dx, dy = _DIR_TO_VEC[int(getattr(raw_env, "agent_dir", 0))]
+        return int(agent_pos[0]) + dx, int(agent_pos[1]) + dy
+
+    def _front_cell(self):
+        position = self._front_position()
+        if position is None:
+            return None
+        return self.env.unwrapped.grid.get(*position)
+
+    def _front_is_visible(self) -> bool:
+        if self.obs is None:
+            return False
+        front = self._front_position()
+        visible = {
+            (int(cell["x"]), int(cell["y"]))
+            for cell in self.obs.get("_jeenom_visible_cells", [])
+            if isinstance(cell, dict) and "x" in cell and "y" in cell
+        }
+        return front is not None and front in visible
+
+    def preflight_action(self, action_name: str) -> ActionPreflight:
+        """Prove substrate-specific action rejection from currently visible state.
+
+        When the relevant cell is not observable this deliberately abstains and lets
+        post-action normalization report the effect (or lack of it).
+        """
+        if action_name not in {"move_forward", "pickup", "drop", "toggle"}:
+            return ActionPreflight(action_name=action_name, allowed=True)
+        if not self._front_is_visible():
+            return ActionPreflight(action_name=action_name, allowed=True)
+
+        cell = self._front_cell()
+        raw_env = self.env.unwrapped
+        if action_name == "move_forward":
+            passable = cell is None or bool(getattr(cell, "can_overlap", lambda: False)())
+            if not passable:
+                return ActionPreflight(
+                    action_name=action_name,
+                    allowed=False,
+                    reason="blocked",
+                    detail="front cell is not passable",
+                )
+        elif action_name == "toggle":
+            if cell is None or getattr(cell, "type", None) not in {"door", "box"}:
+                return ActionPreflight(
+                    action_name=action_name,
+                    allowed=False,
+                    reason="not_toggleable",
+                    detail="front cell is not toggleable",
+                )
+        elif action_name == "pickup":
+            can_pickup = cell is not None and bool(
+                getattr(cell, "can_pickup", lambda: False)()
+            )
+            if not can_pickup:
+                return ActionPreflight(
+                    action_name=action_name,
+                    allowed=False,
+                    reason="no_item",
+                    detail="front cell has no pickup-capable item",
+                )
+            if getattr(raw_env, "carrying", None) is not None:
+                return ActionPreflight(
+                    action_name=action_name,
+                    allowed=False,
+                    reason="inventory_full",
+                    detail="agent is already carrying an item",
+                )
+        elif action_name == "drop":
+            if getattr(raw_env, "carrying", None) is None:
+                return ActionPreflight(
+                    action_name=action_name,
+                    allowed=False,
+                    reason="empty_inventory",
+                    detail="agent is not carrying an item",
+                )
+            if cell is not None:
+                return ActionPreflight(
+                    action_name=action_name,
+                    allowed=False,
+                    reason="blocked",
+                    detail="front cell cannot receive a dropped item",
+                )
+        return ActionPreflight(action_name=action_name, allowed=True)
+
+    @staticmethod
+    def _object_signature(obj) -> tuple[Any, ...] | None:
+        if obj is None:
+            return None
+        encoded = obj.encode() if hasattr(obj, "encode") else None
+        return (
+            getattr(obj, "type", None),
+            getattr(obj, "color", None),
+            tuple(encoded) if encoded is not None else getattr(obj, "state", None),
+        )
+
+    def capture_action_state(self, action_name: str) -> dict[str, Any]:
+        raw_env = self.env.unwrapped
+        agent_pos = getattr(raw_env, "agent_pos", None)
+        return {
+            "agent_pos": tuple(int(v) for v in agent_pos) if agent_pos is not None else None,
+            "agent_dir": int(getattr(raw_env, "agent_dir", 0)),
+            "carrying": self._object_signature(getattr(raw_env, "carrying", None)),
+            "front_object": self._object_signature(self._front_cell()),
+        }
+
+    def normalize_action_outcome(
+        self,
+        action_name: str,
+        before: dict[str, Any],
+        *,
+        terminated: bool,
+        truncated: bool,
+    ) -> ActionOutcome:
+        if terminated:
+            return ActionOutcome(
+                action_name=action_name,
+                kind="environment_terminated",
+                effect="episode_terminated",
+            )
+        if truncated:
+            return ActionOutcome(
+                action_name=action_name,
+                kind="environment_truncated",
+                effect="episode_terminated",
+            )
+
+        after = self.capture_action_state(action_name)
+        if action_name == "move_forward":
+            if before.get("agent_pos") == after.get("agent_pos"):
+                return ActionOutcome(
+                    action_name=action_name,
+                    kind="blocked",
+                    detail="front cell is not passable",
+                )
+            effect = "pose_changed"
+        elif action_name in {"turn_left", "turn_right"}:
+            if before.get("agent_dir") == after.get("agent_dir"):
+                return ActionOutcome(
+                    action_name=action_name,
+                    kind="effect_not_observed",
+                    detail="agent orientation did not change",
+                )
+            effect = "orientation_changed"
+        elif action_name == "toggle":
+            if before.get("front_object") == after.get("front_object"):
+                return ActionOutcome(
+                    action_name=action_name,
+                    kind="effect_not_observed",
+                    detail="front object state did not change",
+                )
+            effect = "object_state_changed"
+        elif action_name in {"pickup", "drop"}:
+            if before.get("carrying") == after.get("carrying"):
+                return ActionOutcome(
+                    action_name=action_name,
+                    kind="effect_not_observed",
+                    detail="inventory state did not change",
+                )
+            effect = "inventory_changed"
+        else:
+            effect = "unknown"
+        return ActionOutcome(action_name=action_name, kind="executed", effect=effect)
 
     def close(self) -> None:
         self.env.close()

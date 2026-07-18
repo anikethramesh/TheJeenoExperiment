@@ -28,6 +28,12 @@ from .mission_cortex import (
     _normalize_metric_name,
     parse_inline_metric_request,
 )
+from .mission_runtime import (
+    MissionPlanClarification,
+    MissionPlanExecutionResult,
+    MissionPlanMissionOutcome,
+    execute_mission_plan,
+)
 from .minigrid_runtime_package import (
     build_minigrid_runtime_package,
     default_minigrid_domain_helper,
@@ -68,7 +74,10 @@ from .schemas import (
     GroundedObjectEntry,
     MemoryUpdate,
     MemoryWriteTicket,
+    MissionContractRequest,
+    MissionPlanRequest,
     MissionExecutionPlan,
+    MotorStep,
     OperatorIntent,
     PrimitiveDefinitionRequest,
     ProcedureRecipe,
@@ -91,6 +100,178 @@ _DEFAULT_DOMAIN_HELPER = default_minigrid_domain_helper()
 
 def _scene_object_to_dict(obj: SceneObject) -> dict[str, Any]:
     return {"type": obj.object_type, "color": obj.color, "x": obj.x, "y": obj.y}
+
+
+@dataclass
+class _StationMissionPlanRuntime:
+    """Deterministic adapter from generic plan operations to station primitives."""
+
+    station: Any
+    mission_plan: MissionExecutionPlan
+
+    def act(self, action: str, count: int) -> str:
+        result = self.station._run_motor_command(
+            action,
+            count,
+            self.mission_plan.description,
+        )
+        if str(result).startswith("ERROR"):
+            raise RuntimeError(result)
+        return result
+
+    def observe(self, query: str, object_type: str | None) -> list[dict[str, Any]]:
+        if query != "scene_objects":
+            raise SchemaValidationError(f"Unsupported mission observation {query!r}")
+        scene = self.station._ensure_scene_model()
+        if scene is None:
+            raise RuntimeError("No scene data is available")
+        objects = scene.find(object_type=object_type) if object_type is not None else scene.objects
+        if scene.observation_model == "agent_fov":
+            visible = set(scene.visible_cells)
+            objects = [obj for obj in objects if (int(obj.x), int(obj.y)) in visible]
+        return [
+            {
+                "type": obj.object_type,
+                "object_type": obj.object_type,
+                "color": obj.color,
+                "x": obj.x,
+                "y": obj.y,
+                "object_id": obj.object_id,
+                "distance": scene.manhattan_distance_from_agent(obj),
+                "observed_tick": scene.step_count,
+            }
+            for obj in objects
+        ]
+
+    def report(self, source: str, value: Any) -> str:
+        if source == "scene":
+            return self.station.scene_summary()
+        if isinstance(value, list) and all(isinstance(item, dict) for item in value):
+            return "OBSERVATION\nobjects=" + (
+                _format_targets(value) if value else "none"
+            )
+        return f"OBSERVATION\nvalue={value}"
+
+    def select(self, spec: Any, candidates: list[dict[str, Any]]) -> dict[str, Any]:
+        scene = self.station._ensure_scene_model()
+        if scene is None:
+            raise RuntimeError("No scene data is available")
+        observed_ticks = {item.get("observed_tick") for item in candidates}
+        if observed_ticks != {scene.step_count}:
+            raise RuntimeError(
+                "Bound observation is stale for the current scene; fresh evidence is required"
+            )
+        grounded = self.station.ground_target_selector(
+            {
+                "object_type": spec.object_type,
+                "color": None,
+                "exclude_colors": [],
+                "relation": spec.relation,
+                "distance_metric": spec.distance_metric,
+                "distance_reference": spec.distance_reference,
+            }
+        )
+        if not grounded.get("ok"):
+            if grounded.get("status") == "ambiguous":
+                candidates = grounded.get("candidates") or []
+                options = [
+                    " ".join(
+                        part
+                        for part in (
+                            str(item.get("color") or "").strip(),
+                            str(item.get("object_type") or item.get("type") or "").strip(),
+                        )
+                        if part
+                    )
+                    for item in candidates
+                    if isinstance(item, dict)
+                ]
+                raise MissionPlanClarification(
+                    grounded.get("message") or "Target selection needs clarification",
+                    options=options,
+                )
+            raise RuntimeError(grounded.get("message") or "Target selection failed")
+        target = dict(grounded["target"])
+        observed_coords = {(item.get("x"), item.get("y")) for item in candidates}
+        if (target.get("x"), target.get("y")) not in observed_coords:
+            raise RuntimeError("Selected target was not present in the bound observation")
+        return target
+
+    def run_mission(
+        self,
+        request: MissionContractRequest,
+    ) -> MissionPlanMissionOutcome:
+        """Run one typed child MissionContract through readiness and ticket authority."""
+        child_plan = self.station.mission_cortex.plan_mission_contract(
+            request,
+            utterance=self.mission_plan.description,
+            active_claims=self.station.active_claims,
+            claims_valid=self.station._claims_valid_for_current_environment(),
+            environment_identity=self.station.current_environment_identity,
+        )
+        if child_plan.readiness_graph.graph_status != "executable":
+            return MissionPlanMissionOutcome(
+                status="failed",
+                reason=(
+                    "embedded_mission_not_executable: "
+                    f"{child_plan.readiness_graph.explanation}"
+                ),
+            )
+        contract = child_plan.mission_contract
+        if contract is None or contract.procedure is None:
+            return MissionPlanMissionOutcome(
+                status="failed",
+                reason="embedded_mission_missing_approved_procedure",
+            )
+        ticket = self.station.side_effect_authority.issue_execution_ticket(
+            instruction=contract.description,
+            task_type=contract.procedure.task_type,
+            params=contract.params,
+            request_plan=child_plan.request_plan,
+            readiness_graph=child_plan.readiness_graph,
+            source="mission_cortex",
+            mission_id=child_plan.mission_id,
+            parent_request_id=self.mission_plan.request_plan.request_id,
+            provenance={
+                **dict(child_plan.provenance),
+                "parent_mission_id": self.mission_plan.mission_id,
+            },
+            mission_contract=contract,
+        )
+        self.mission_plan.child_tickets.append(ticket)
+        result = self.station._run_task_with_ticket(ticket)
+        final_state = result.get("final_state") or {}
+        terminal = final_state.get("terminal_outcome") or {}
+        status = str(
+            terminal.get("status")
+            or ("succeeded" if final_state.get("task_complete") else "failed")
+        )
+        reason = str(terminal.get("reason") or "embedded_mission_incomplete")
+        target = (result.get("final_claims") or {}).get("target_object")
+        if isinstance(target, dict):
+            target = dict(target)
+            if target.get("object_type") is None and target.get("type") is not None:
+                target["object_type"] = target["type"]
+        else:
+            target = None
+        return MissionPlanMissionOutcome(
+            status=status,
+            reason=reason,
+            target=target,
+        )
+
+    def invoke(
+        self,
+        task_type: str,
+        object_type: str,
+        target: dict[str, Any],
+    ) -> str:
+        return self.station._run_task_from_grounded_target(
+            task_type,
+            object_type,
+            target,
+            mission_plan=self.mission_plan,
+        )
 
 
 def _normalize_utterance(utterance: str) -> str:
@@ -172,6 +353,7 @@ _SEQUENCE_STEP_KINDS = frozenset(
         "task_instruction",
         "motor_execute",
         "motor_sequence_execute",
+        "conditional_mission_execute",
         "status_query",
         "ground_target_query",
         "metric_query",
@@ -189,7 +371,6 @@ _SEQUENCE_LIKE_INTENT_TYPES = frozenset(
         "sequence_instruction",
         "motor_sequence",
         "procedure_recall",
-        "conditional_sense_motor",
         "mission_contract",
     }
 )
@@ -630,13 +811,30 @@ class OperatorStationSession:
                 if isinstance(self.last_result, dict)
                 else {}
             )
-            if final_state.get("failure_reason") == "no_progress":
+            terminal = final_state.get("terminal_outcome") or {}
+            reason = terminal.get("reason") or final_state.get("failure_reason")
+            if reason in {"blocked", "no_progress"}:
                 return FailureOutcome(
                     category="stuck",
                     detail=(
                         "Conditional mission halted because the authorized action "
-                        "did not change the sensed agent pose."
+                        "reported a blocked outcome."
                     ),
+                )
+            if reason == "runtime_limit":
+                return FailureOutcome(
+                    category="timeout",
+                    detail="Conditional mission reached its typed runtime limit.",
+                )
+            if reason in {
+                "controller_failure",
+                "effect_not_observed",
+                "environment_terminated",
+                "environment_truncated",
+            }:
+                return FailureOutcome(
+                    category="progress",
+                    detail=f"Conditional mission terminated with outcome={reason}.",
                 )
             return None
         return FailureOutcome(
@@ -708,6 +906,10 @@ class OperatorStationSession:
         )
 
     def handle_utterance(self, utterance: str) -> CommandResult:
+        # Empty input is not an operator turn.  In particular, do not let the
+        # semantic compiler invent an intent for a blank REPL submission.
+        if not utterance.strip():
+            return CommandResult("")
         self.last_cortical_envelope = None
         self.last_approved_command = None
         self.last_command_result = None
@@ -772,6 +974,13 @@ class OperatorStationSession:
                     )
                 },
             )
+        if isinstance(intent, (MissionContractRequest, MissionPlanRequest)):
+            self.log(
+                "mission contract request: "
+                f"kind={intent.mission_kind} confidence={intent.confidence:.2f} "
+                f"reason={intent.reason}"
+            )
+            return self.turn_orchestrator.dispatch_mission(self, intent, utterance)
         # Fail loud, never silently. If the LLM could not compile this and the
         # deterministic fallback produced a single, non-decomposed intent for an
         # utterance that clearly held several steps, answering one clause would be
@@ -1183,11 +1392,123 @@ class OperatorStationSession:
         result = self._run_task_with_ticket(ticket)
         return self.result_summary(result)
 
+    def _run_mission_plan(self, mission_plan: MissionExecutionPlan) -> str:
+        contract = mission_plan.mission_contract
+        if contract is None or contract.control_flow is None:
+            raise RuntimeError("Mission plan execution requires approved control_flow")
+        self.last_mission_execution_plan = mission_plan
+        result = execute_mission_plan(
+            contract.control_flow,
+            _StationMissionPlanRuntime(self, mission_plan),
+        )
+        # Child operations temporarily publish their own plan/readiness records. Restore
+        # the parent mission graph as the authoritative result for this operator turn.
+        self.last_request_plan = mission_plan.request_plan
+        self.last_readiness_graph = mission_plan.readiness_graph
+        self.last_result = {
+            "mission_id": mission_plan.mission_id,
+            "status": result.status,
+            "reason": result.reason,
+            "visited_nodes": list(result.visited_nodes),
+            "reports": list(result.reports),
+        }
+        if result.status == "succeeded":
+            heading = "MISSION COMPLETE"
+        elif result.status == "needs_clarification":
+            heading = "NEEDS CLARIFICATION"
+            self.last_clarification_request = ClarificationRequest(
+                request_type="candidate_choice",
+                prompt=result.reason,
+                reason="The typed selector produced an unresolved tie.",
+                resume_kind="mission_plan_execute",
+                target={"mission_id": mission_plan.mission_id},
+                options=list(result.clarification_options),
+                provenance={
+                    "request_id": mission_plan.request_plan.request_id,
+                    "mission_id": mission_plan.mission_id,
+                    "visited_nodes": list(result.visited_nodes),
+                },
+            )
+        else:
+            heading = "MISSION FAILED"
+        lines = [
+            heading,
+            f"mission_id={mission_plan.mission_id}",
+            f"status={result.status}",
+            f"reason={result.reason}",
+            f"visited={' -> '.join(result.visited_nodes)}",
+        ]
+        if result.reports:
+            lines.extend(["", *result.reports])
+        return "\n".join(lines)
+
+    def _run_task_from_grounded_target(
+        self,
+        task_type: str,
+        object_type: str,
+        target: dict[str, Any],
+        *,
+        mission_plan: MissionExecutionPlan,
+    ) -> str:
+        """Invoke a procedural primitive from a typed target binding, without parsing prose."""
+        if task_type != "go_to_object":
+            raise SchemaValidationError(f"Unsupported mission task_type {task_type!r}")
+        if target.get("type", target.get("object_type")) != object_type:
+            raise SchemaValidationError("Mission target object_type does not match invocation")
+        color = target.get("color")
+        target_ref: dict[str, Any] = {
+            "coord": (int(target["x"]), int(target["y"])),
+        }
+        if target.get("object_id") is not None:
+            target_ref["object_id"] = target["object_id"]
+        task_handle = self.planning_semantics.task_handle(task_type, object_type)
+        if task_handle is None:
+            raise SchemaValidationError(
+                f"No task handle for {task_type}.{object_type}"
+            )
+        intent = OperatorIntent(
+            intent_type="task_instruction",
+            task_type=task_type,
+            target={"color": color, "object_type": object_type},
+            capability_status="executable",
+            required_capabilities=[task_handle],
+            confidence=1.0,
+            reason="Typed MissionPlan task invocation.",
+        )
+        instruction = f"{task_type}:{object_type}:{target_ref['coord']}"
+        plan, graph = self.cortex_session.plan(
+            instruction,
+            intent,
+            active_claims=self.active_claims,
+            claims_valid=self._claims_valid_for_current_environment(),
+            environment_identity=self.current_environment_identity,
+        )
+        params = canonical_task_params(
+            color=color,
+            object_type=object_type,
+            target_ref=target_ref,
+        )
+        ticket = self.side_effect_authority.issue_execution_ticket(
+            instruction=instruction,
+            task_type=task_type,
+            params=params,
+            request_plan=plan,
+            readiness_graph=graph,
+            source="mission_plan",
+            mission_id=mission_plan.mission_id,
+            parent_request_id=mission_plan.request_plan.request_id,
+            provenance={
+                **mission_plan.provenance,
+                "target_binding": dict(target),
+            },
+        )
+        mission_plan.child_tickets.append(ticket)
+        return self.result_summary(self._run_task_with_ticket(ticket))
+
     def _motor_intent_for_action(self, action_name: str, count: int) -> OperatorIntent:
         return OperatorIntent(
-            intent_type="motor_command",
-            action_name=action_name,
-            repeat_count=count,
+            intent_type="motor_sequence",
+            motor_steps=[MotorStep(action=action_name, count=count)],
             capability_status="executable",
             required_capabilities=[],
             confidence=1.0,
@@ -5367,6 +5688,11 @@ class OperatorStationSession:
         return ProcedureRecipe(
             task_type=task.task_type,
             steps=list(recipe),
+            retained_claims=list(
+                self.memory.understanding.get(task.task_type, {}).get(
+                    "retained_claims", []
+                )
+            ),
             source="operator_station_known_family",
             compiler_backend=self.compiler.active_backend,
             validated=True,
@@ -5450,17 +5776,19 @@ class OperatorStationSession:
                 f"mission_id={contract.mission_id} "
                 f"procedure={procedure_override.steps}"
             )
-        elif self.domain_helper.parse_go_to_object_utterance(instruction) is not None:
-            task_override = self.compose_known_task(instruction)
-            # F13: the run path re-composes the known task from the instruction string,
-            # which cannot carry the chosen-object identity. Restore it from the ticket
-            # the mint stamped, so the disambiguation survives into the runtime episode.
-            ticket_ref = ticket.params.get("target_ref")
-            if ticket_ref is not None:
-                task_override.params["target_ref"] = ticket_ref
+        elif ticket.task_type == "go_to_object" and ticket.params.get("object_type") is not None:
+            # Typed task invocations (including MissionPlan nodes) already carry the
+            # canonical params and selected-object identity. Do not parse instruction
+            # prose to reconstruct semantics at this boundary.
+            task_override = TaskRequest(
+                instruction=instruction,
+                task_type=ticket.task_type,
+                params=dict(ticket.params),
+                source=ticket.source,
+            )
             procedure_override = self.compose_known_procedure(task_override)
             self.log(
-                "composed known task locally: "
+                "composed typed known task locally: "
                 f"type={task_override.task_type} params={task_override.params}"
             )
             self.log(f"composed procedure steps={procedure_override.steps}")
@@ -6212,23 +6540,52 @@ class OperatorStationSession:
 
     def result_summary(self, result: dict[str, Any]) -> str:
         final_record = _final_record(result.get("loop_records", []))
+        final_state = result["final_state"]
+        terminal_outcome = final_state.get("terminal_outcome")
+        if isinstance(terminal_outcome, dict):
+            mission_status = str(terminal_outcome.get("status") or "unknown")
+            task_complete = bool(final_state["task_complete"])
+            task = result.get("task") or {}
+            params = task.get("params") or {}
+            color = params.get("color")
+            object_type = params.get("object_type")
+            if color is not None and object_type is not None:
+                mission_target = f"{color} {object_type}"
+            else:
+                mission_target = "none"
+            return "\n".join(
+                [
+                    (
+                        "RUN COMPLETE" if task_complete else "RUN FAILED"
+                    )
+                    + f" — MISSION {mission_status.upper()}",
+                    f"task_complete={task_complete}",
+                    f"mission_status={mission_status}",
+                    f"mission_reason={terminal_outcome.get('reason')}",
+                    f"mission_condition={terminal_outcome.get('condition')}",
+                    f"mission_target={mission_target}",
+                    f"last_action_status={_final_report_status(final_record)}",
+                    f"runtime_llm_calls_during_render={result['runtime_llm_calls_during_render']}",
+                    f"cache_miss_during_render={result['cache_miss_during_render']}",
+                ]
+            )
         lines = [
-            "RUN COMPLETE" if result["final_state"]["task_complete"] else "RUN FAILED",
-            f"task_complete={result['final_state']['task_complete']}",
+            "RUN COMPLETE" if final_state["task_complete"] else "RUN FAILED",
+            f"task_complete={final_state['task_complete']}",
             f"runtime_llm_calls_during_render={result['runtime_llm_calls_during_render']}",
             f"cache_miss_during_render={result['cache_miss_during_render']}",
             f"final_skill_plan={final_record.get('skill_plan') if final_record else None}",
             f"final_report_status={_final_report_status(final_record)}",
         ]
-        last_report = result["final_state"].get("last_report")
+        last_report = final_state.get("last_report")
         if isinstance(last_report, dict) and last_report.get("reason"):
             lines.append(f"reason={last_report['reason']}")
             progress = last_report.get("progress", {})
             available_targets = progress.get("available_targets")
             if available_targets is not None:
                 lines.append(f"available_targets={_format_targets(available_targets)}")
-        elif result["final_state"].get("failure_reason"):
-            lines.append(f"reason={result['final_state']['failure_reason']}")
+        elif final_state.get("failure_reason"):
+            lines.append(f"reason={final_state['failure_reason']}")
         return "\n".join(lines)
 
     def _last_task_complete(self) -> bool | None:
@@ -6282,6 +6639,8 @@ def run_repl(session: OperatorStationSession) -> int:
         try:
             while True:
                 utterance = input("READY> ")
+                if not utterance.strip():
+                    continue
                 response = session.handle_utterance(utterance)
                 if response == "QUIT":
                     print("BYE")

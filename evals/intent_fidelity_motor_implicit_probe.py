@@ -74,12 +74,13 @@ def main() -> int:
         ]
     )
 
-    # 4. "turn around" (standalone motor command)
+    # 4. "turn around" (standalone typed motor sequence)
     intent_turn_around = compiler.compile_operator_intent("turn around", memory=memory)
     metrics["smoke_compile_turn_around"] = (
-        intent_turn_around.intent_type == "motor_command"
-        and intent_turn_around.action_name == "turn_right"
-        and intent_turn_around.repeat_count == 2
+        intent_turn_around.intent_type == "motor_sequence"
+        and _steps(intent_turn_around) == [
+            {"action": "turn_right", "count": 2}
+        ]
     )
 
     # 5. "go back 2 steps"

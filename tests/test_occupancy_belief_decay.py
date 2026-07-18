@@ -1,13 +1,8 @@
-"""Step 3, Gate B: the occupancy/passable belief persists WITH decay.
+"""The MiniGrid occupancy/passable belief follows substrate invalidation policy.
 
-The map-persistence red bars (tests/test_partial_observability_map_persistence.py)
-prove an observed passable cell survives the agent looking away. This file proves
-the other half of the frame: the belief is not unioned forever — a cell unseen for
-``UNVERIFIABLE_DECAY_STEPS`` ticks decays out of the passable set, exactly the
-freshness model's ``unverifiable -> unknown`` edge applied per cell.
-
-If this test could be made to pass by accumulating cells without expiry, that would
-be the band-aid we rejected; the expiry assertion is what forbids it.
+MiniGrid geometry is static within an episode, so looking away never invalidates a
+known passable cell. A contradictory observation removes it immediately. Dynamic
+substrates own different policies rather than inheriting Cortex's observation TTL.
 """
 from __future__ import annotations
 
@@ -27,18 +22,25 @@ from jeenom.sense import MiniGridSense
 GRID = (6, 6)
 CELL = (1, 1)        # a passable corridor cell we observe once
 AGENT_XY = (3, 3)
-_EMPTY = 1
+_EMPTY, _WALL = 1, 2
 
 
-def _image() -> np.ndarray:
+def _image(*, blocked: list[tuple[int, int]] | None = None) -> np.ndarray:
     img = np.zeros((GRID[0], GRID[1], 3), dtype=int)
     img[:, :, 0] = _EMPTY
+    for x, y in blocked or []:
+        img[x, y, 0] = _WALL
     return img
 
 
-def _obs(*, step_count: int, visible: list[tuple[int, int]]) -> Observation:
+def _obs(
+    *,
+    step_count: int,
+    visible: list[tuple[int, int]],
+    blocked: list[tuple[int, int]] | None = None,
+) -> Observation:
     raw = {
-        "image": _image(),
+        "image": _image(blocked=blocked),
         "mission": "go to the yellow door",
         "direction": 0,
         "_jeenom_grid_size": GRID,
@@ -79,14 +81,16 @@ def test_unseen_cell_survives_until_one_step_before_the_constant():
     assert CELL in passable
 
 
-def test_unseen_cell_decays_out_of_the_belief_at_the_constant():
+def test_static_substrate_cell_does_not_decay_without_invalidation():
     sense = _sense()
     _passable_after(sense, _obs(step_count=0, visible=[AGENT_XY, CELL]))
-    # At the threshold the belief decays to unknown and drops out — not unioned forever.
+    # MiniGrid geometry is static within an episode. Looking away is not evidence
+    # that a corridor disappeared, so the substrate must retain it until a new
+    # observation contradicts it or the episode is reset.
     passable = _passable_after(
         sense, _obs(step_count=UNVERIFIABLE_DECAY_STEPS, visible=[AGENT_XY])
     )
-    assert CELL not in passable
+    assert CELL in passable
 
 
 def test_reobserving_a_cell_refreshes_it_and_resets_decay():
@@ -98,3 +102,13 @@ def test_reobserving_a_cell_refreshes_it_and_resets_decay():
         sense, _obs(step_count=5 + UNVERIFIABLE_DECAY_STEPS - 1, visible=[AGENT_XY])
     )
     assert CELL in passable
+
+
+def test_contradictory_substrate_observation_invalidates_static_belief():
+    sense = _sense()
+    _passable_after(sense, _obs(step_count=0, visible=[AGENT_XY, CELL]))
+    passable = _passable_after(
+        sense,
+        _obs(step_count=1, visible=[AGENT_XY, CELL], blocked=[CELL]),
+    )
+    assert CELL not in passable

@@ -58,6 +58,7 @@ EVAL_SPECS: list[dict[str, object]] = [
     {"file": "claim_custody_unified_abstraction_probe.py", "bin": "test", "suites": ["architecture"]},
     {"file": "claim_custody_unverifiable_freshness_probe.py", "bin": "eval", "suites": ["architecture"]},
     {"file": "eval_understanding_fidelity.py", "bin": "eval", "suites": ["architecture", "understanding"]},
+    {"file": "substrate_mission_execution_fidelity_probe.py", "bin": "eval", "suites": ["architecture", "intent_fidelity"]},
     # ── intent fidelity ───────────────────────────────────────────────────────
     {"file": "intent_fidelity_cache_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
     {"file": "intent_fidelity_concept_probe.py", "bin": "test", "suites": ["architecture"]},
@@ -67,6 +68,8 @@ EVAL_SPECS: list[dict[str, object]] = [
     {"file": "intent_fidelity_llm_operator_matrix_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
     {"file": "intent_fidelity_llm_path_parity_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
     {"file": "intent_fidelity_llm_schema_strict_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
+    {"file": "intent_fidelity_mission_termination_probe.py", "bin": "test", "suites": ["architecture", "intent_fidelity"]},
+    {"file": "intent_fidelity_mission_plan_probe.py", "bin": "eval", "suites": ["architecture", "intent_fidelity", "llm_path"]},
     {"file": "intent_fidelity_motor_command_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
     {"file": "intent_fidelity_motor_count_probe.py", "bin": "test", "suites": ["architecture"]},
     {"file": "intent_fidelity_motor_implicit_probe.py", "bin": "test", "suites": ["architecture"]},
@@ -75,6 +78,7 @@ EVAL_SPECS: list[dict[str, object]] = [
     {"file": "intent_fidelity_sequential_probe.py", "bin": "test", "suites": ["architecture"]},
     {"file": "intent_fidelity_sequence_instruction_probe.py", "bin": "test", "suites": ["architecture"]},
     {"file": "intent_fidelity_verifier_probe.py", "bin": "test", "suites": ["architecture"]},
+    {"file": "intent_fidelity_selection_contract_probe.py", "bin": "test", "suites": ["architecture", "llm_path"]},
     # ── pipeline ──────────────────────────────────────────────────────────────
     {"file": "pipeline_dispatch_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
     {"file": "pipeline_orpi_labelled_episode_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
@@ -106,6 +110,7 @@ EVAL_SPECS: list[dict[str, object]] = [
     {"file": "substrate_domain_helper_probe.py", "bin": "test", "suites": ["architecture", "cleanup"]},
     {"file": "substrate_minigrid_fov_probe.py", "bin": "test", "suites": ["architecture"]},
     {"file": "substrate_partial_observability_navigation_probe.py", "bin": "eval", "suites": ["architecture"]},
+    {"file": "substrate_persistent_representation_probe.py", "bin": "eval", "suites": ["architecture"]},
     {"file": "substrate_orpi_cadence_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
     {"file": "substrate_orpi_contract_coverage_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
     {"file": "substrate_orpi_manifest_registration_probe.py", "bin": "test", "suites": ["architecture", "orpi"]},
@@ -136,8 +141,8 @@ EXPECTED_FAIL_SUITE = "expected_fail"
 # Genuine live-LLM probes: they make REAL model calls (the only suite eval_master lets reach
 # the network). Kept OUT of EVAL_SPECS so the deterministic "all" gate never makes a network
 # call. Opt-in via `--suite live_llm`; each probe SKIPS (exit 0) when no OPENROUTER_API_KEY is
-# present, so keyless CI stays green. Assertions target the LLM's STRUCTURED decision (the
-# "tool call" — intent_type / command_kind / graph_status), never its free-text prose.
+# present, so keyless CI stays green. The selection lane additionally executes each accepted
+# intent through production dispatch in an isolated substrate and gates on observed behavior.
 # Backend-swappable: pointing build_compiler at a local model (e.g. LLAMA) is a compiler-backend
 # change, not a probe change.
 LIVE_LLM_SPECS: list[dict[str, object]] = [

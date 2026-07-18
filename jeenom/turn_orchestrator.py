@@ -10,6 +10,8 @@ from .schemas import (
     ApprovedCommand,
     ClarificationRequest,
     CorticalEnvelope,
+    MissionContractRequest,
+    MissionPlanRequest,
     MissionExecutionPlan,
     PrimitiveDefinitionRequest,
     ReadinessGraph,
@@ -28,7 +30,6 @@ MULTI_STEP_INTENT_TYPES = frozenset(
         "procedure_recall",
         "mission_contract",
         "motor_sequence",
-        "conditional_sense_motor",
     }
 )
 
@@ -64,6 +65,7 @@ _NEW_INTENT_COMMAND_KINDS = {
     "ambiguous",
     "claim_reference",
     "conditional_mission_execute",
+    "mission_plan_execute",
     "concept_forget",
     "concept_teach",
     "ground_target_query",
@@ -269,6 +271,58 @@ class TurnOrchestrator:
     pending_clarification: PendingClarification | None = None
     pending_synthesis_proposal: PendingSynthesisProposal | None = None
     pending_primitive_definition: PendingPrimitiveDefinition | None = None
+
+    def dispatch_mission(
+        self,
+        station: Any,
+        request: MissionContractRequest | MissionPlanRequest,
+        utterance: str,
+    ) -> ApprovedCommand:
+        """Route a direct mission request through readiness and ticket authority."""
+        station.last_operator_intent = None
+        station.last_readiness_graph = None
+        station.last_repair_events = []
+        station.last_operational_mismatches = []
+        planner = (
+            self.mission_cortex.plan_control_flow_mission
+            if isinstance(request, MissionPlanRequest)
+            else self.mission_cortex.plan_mission_contract
+        )
+        mission_plan = planner(
+            request,
+            utterance=utterance,
+            active_claims=station.active_claims,
+            claims_valid=station._claims_valid_for_current_environment(),
+            environment_identity=station.current_environment_identity,
+        )
+        station.last_request_plan = mission_plan.request_plan
+        station.last_readiness_graph = mission_plan.readiness_graph
+        station._record_request_state(
+            request_plan=mission_plan.request_plan,
+            readiness_graph=mission_plan.readiness_graph,
+            reason="mission_contract_planned",
+        )
+        if mission_plan.readiness_graph.graph_status != "executable":
+            return _approved(
+                "clarification",
+                utterance,
+                (
+                    "Mission contract is not executable: "
+                    f"{mission_plan.readiness_graph.explanation}"
+                ),
+            )
+        return _approved(
+            (
+                "mission_plan_execute"
+                if isinstance(request, MissionPlanRequest)
+                else "conditional_mission_execute"
+            ),
+            utterance,
+            payload={"mission_plan": mission_plan},
+            request_id=mission_plan.request_plan.request_id,
+            request_plan=mission_plan.request_plan,
+            readiness_graph=mission_plan.readiness_graph,
+        )
 
     def dispatch(self, station: Any, intent: Any, utterance: str) -> ApprovedCommand:
         # Reset per-turn so stale values from previous turns are never observed.
@@ -555,14 +609,6 @@ class TurnOrchestrator:
                 payload={"message": f"STEERING NOTED: {active}."},
             )
 
-        if intent.intent_type == "motor_command":
-            action = (intent.action_name or "").strip()
-            count = max(1, intent.repeat_count or 1)
-            if not action:
-                return _approved("clarification", utterance, "Please specify which motor action to perform.")
-            station.log(f"motor_command: action={action} count={count}")
-            return _approved("motor_execute", utterance, payload={"action": action, "count": count})
-
         if intent.intent_type == "motor_sequence":
             steps = list(intent.motor_steps or [])
             if not steps:
@@ -572,52 +618,6 @@ class TurnOrchestrator:
             sequence = [step.as_dict() for step in steps]
             station.log(f"motor_sequence: {len(sequence)} actions")
             return _approved("motor_sequence_execute", utterance, payload={"sequence": sequence})
-
-        if intent.intent_type == "conditional_sense_motor":
-            target = intent.target or {}
-            if (
-                not target.get("color")
-                or not target.get("object_type")
-                or not intent.action_name
-                or intent.steering_directive is None
-            ):
-                return _approved(
-                    "clarification",
-                    utterance,
-                    "Conditional motor command requires Sense evidence before actuation. "
-                    "Please specify a visible target condition and the action to repeat.",
-                )
-            mission_plan = self.mission_cortex.plan_conditional_evidence_action(
-                intent,
-                utterance=utterance,
-                active_claims=station.active_claims,
-                claims_valid=station._claims_valid_for_current_environment(),
-                environment_identity=station.current_environment_identity,
-            )
-            station.last_request_plan = mission_plan.request_plan
-            station.last_readiness_graph = mission_plan.readiness_graph
-            station._record_request_state(
-                request_plan=mission_plan.request_plan,
-                readiness_graph=mission_plan.readiness_graph,
-                reason="conditional_mission_planned",
-            )
-            if mission_plan.readiness_graph.graph_status != "executable":
-                return _approved(
-                    "clarification",
-                    utterance,
-                    (
-                        "Conditional mission is not executable: "
-                        f"{mission_plan.readiness_graph.explanation}"
-                    ),
-                )
-            return _approved(
-                "conditional_mission_execute",
-                utterance,
-                payload={"mission_plan": mission_plan},
-                request_id=mission_plan.request_plan.request_id,
-                request_plan=mission_plan.request_plan,
-                readiness_graph=mission_plan.readiness_graph,
-            )
 
         if intent.intent_type == "mission_contract":
             steps = list(intent.mission_steps or [])
@@ -969,6 +969,8 @@ class TurnOrchestrator:
             )
         if command.kind == "conditional_mission_execute":
             return station._run_conditional_mission(command.payload["mission_plan"])
+        if command.kind == "mission_plan_execute":
+            return station._run_mission_plan(command.payload["mission_plan"])
         if command.kind == "mission_execute":
             return station._run_mission(command.payload["steps"], command.utterance)
         if command.kind == "cache_query":

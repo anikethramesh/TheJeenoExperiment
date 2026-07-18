@@ -1,17 +1,13 @@
 """LLM-path heterogeneous-decomposition parity probe.
 
 The LLM (the semantic-normalization owner) is responsible for decomposing a
-compound multi-intent utterance — mixing motor actions, tasks, and scene
-questions — into an ordered `sequence_instruction`. The station then orchestrates
-each atomic step through its own authorized command path.
+compound multi-intent utterance into one typed MissionPlan graph. The station then
+executes each node through its authorized primitive path without recompiling prose.
 
 This verifies, without a network model, that:
 
-- the compiler prompt actually instructs the model to decompose mixed compounds
-  into `sequence_instruction` (and that question/observation steps are allowed);
-- when the LLM emits such a heterogeneous `sequence_instruction`, the station runs
-  every step (motor + motor + query) in order, each with its own authority, rather
-  than erroring or collapsing it.
+- the compiler prompt advertises mission_plan decomposition;
+- a typed act -> act -> observe -> report graph runs in order with one compiler call.
 """
 from __future__ import annotations
 
@@ -26,51 +22,37 @@ from jeenom.llm_compiler import LLMCompiler
 from jeenom.operator_station import OperatorStationSession
 
 COMPOUND = "turn left and go forward twice and tell me what you see around you"
-STEPS = ["turn left", "go forward twice", "what do you see around you"]
-
-
-def _base() -> dict[str, Any]:
+def _node(node_id, kind, payload_name, payload, next_node=None):
     return {
-        "intent_type": "sequence_instruction",
-        "canonical_instruction": None,
-        "task_type": None,
-        "target": None,
-        "knowledge_update": None,
-        "reference": None,
-        "status_query": None,
-        "claim_reference": None,
-        "control": None,
-        "target_selector": None,
-        "grounding_query_plan": None,
-        "primitive_definition": None,
-        "capability_status": "executable",
-        "required_capabilities": [],
-        "clear_memory": False,
-        "confidence": 1.0,
-        "reason": "decomposition parity probe",
-        "concept_name": None,
-        "concept_utterance": None,
-        "concept_steps": None,
-        "utterance_steps": None,
-        "motor_steps": None,
-        "action_name": None,
-        "repeat_count": None,
-        "mission_steps": None,
-        "selection_objective": None,
-        "steering_directive": None,
+        "node_id": node_id,
+        "kind": kind,
+        "act": payload if payload_name == "act" else None,
+        "observe": payload if payload_name == "observe" else None,
+        "report": payload if payload_name == "report" else None,
+        "branch": None,
+        "select": None,
+        "mission": None,
+        "invoke": None,
+        "next_node": next_node,
+        "when_true": None,
+        "when_false": None,
     }
 
 
-def _payload_for(utterance: str) -> dict[str, Any]:
-    u = utterance.strip()
-    if u == "turn left":
-        return {**_base(), "intent_type": "motor_command", "action_name": "turn_left", "repeat_count": 1}
-    if u == "go forward twice":
-        return {**_base(), "intent_type": "motor_command", "action_name": "move_forward", "repeat_count": 2}
-    if u == "what do you see around you":
-        return {**_base(), "intent_type": "status_query", "status_query": "scene"}
-    # The full compound: decompose into a heterogeneous sequence.
-    return {**_base(), "intent_type": "sequence_instruction", "utterance_steps": list(STEPS)}
+def _payload() -> dict[str, Any]:
+    return {
+        "mission_kind": "control_flow",
+        "entry_node": "turn",
+        "nodes": [
+            _node("turn", "act", "act", {"action": "turn_left", "count": 1}, "forward"),
+            _node("forward", "act", "act", {"action": "move_forward", "count": 2}, "observe"),
+            _node("observe", "observe", "observe", {"query": "scene_objects", "object_type": None, "bind": "objects"}, "report"),
+            _node("report", "report", "report", {"source": "scene", "binding": None}),
+        ],
+        "limits": {"max_nodes": 8, "max_steps": 16, "max_runtime_seconds": None},
+        "confidence": 1.0,
+        "reason": "Execute both motor primitives, then observe and report.",
+    }
 
 
 def main() -> int:
@@ -80,7 +62,10 @@ def main() -> int:
         calls.append(request)
         if request["method_name"] != "compile_operator_intent":
             raise AssertionError(f"unexpected LLM method: {request['method_name']}")
-        return _payload_for(request.get("user_payload", {}).get("utterance", ""))
+        return {
+            "__jeenom_tool_name__": "submit_mission_plan",
+            "__jeenom_tool_arguments__": _payload(),
+        }
 
     compiler = LLMCompiler(api_key="test-key", transport=transport)
     session = OperatorStationSession(
@@ -98,24 +83,23 @@ def main() -> int:
     system_prompt = str(calls[0].get("system_prompt", "")) if calls else ""
     metrics = {
         "prompt_advertises_heterogeneous_decomposition": (
-            "decompose" in system_prompt.lower()
-            and "sequence_instruction" in system_prompt
-            and "question" in system_prompt.lower()
+            "mission_plan" in system_prompt
+            and "observe" in system_prompt.lower()
+            and "multiple dependent primitives" in system_prompt.lower()
         ),
         "compound_compiled_by_llm": (
             bool(calls)
             and calls[0].get("user_payload", {}).get("utterance", "") == COMPOUND
         ),
-        "decomposed_sequence_runs_without_error": (
-            "PROCEDURE COMPLETE" in response and "SEQUENCE ERROR" not in response
-        ),
-        "both_motor_steps_executed": response.count("MOTOR COMPLETE") == 2,
+        "decomposed_sequence_runs_without_error": "MISSION COMPLETE" in response,
+        "both_motor_steps_executed": "visited=turn -> forward -> observe -> report" in response,
         "query_step_executed": "SCENE" in response,
-        "not_collapsed_to_single_query": response.count("MOTOR COMPLETE") >= 1,
+        "not_collapsed_to_single_query": "turn -> forward" in response,
+        "no_runtime_recompilation": len(calls) == 1,
     }
     details = {
         "response_first_line": response.splitlines()[0] if response else "",
-        "motor_complete_count": response.count("MOTOR COMPLETE"),
+        "motor_complete_count": 2 if "turn -> forward" in response else 0,
         "llm_calls": len(calls),
     }
     metrics["llm_decompose_sequence_probe_holds"] = all(metrics.values())

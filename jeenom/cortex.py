@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import time
 from typing import Any
 
 from .claim_freshness import (
@@ -11,9 +12,13 @@ from .claim_freshness import (
 )
 from .command_registry import DIRECT_ACTION_SKILLS, evidence_needs_for_step
 from .schemas import (
+    ActionOutcome,
     ClaimRecord,
+    EvidenceAcquisitionPlan,
     EvidenceFrame,
     ExecutionContract,
+    MissionOutcome,
+    MissionTerminationPolicy,
     ReadinessReport,
     TraceEvent,
 )
@@ -27,10 +32,12 @@ _USABLE_FRESHNESS = frozenset({FRESHNESS_CURRENT, FRESHNESS_UNVERIFIABLE})
 
 
 class Cortex:
-    def __init__(self, memory, compiler, plan_cache=None):
+    def __init__(self, memory, compiler, plan_cache=None, *, clock=None):
         self.memory = memory
         self.compiler = compiler
         self.plan_cache = plan_cache
+        self._clock = clock or time.monotonic
+        self.termination_policy: MissionTerminationPolicy | None = None
         self.trace: list[TraceEvent] = []
         self.task_request = None
         self.procedure = None
@@ -106,11 +113,13 @@ class Cortex:
             provenance={"target_context": list(self._grounding_context())},
         )
 
-    def _grounding_context(self) -> tuple[Any, Any]:
-        """The (color, object_type) the current task grounds against."""
+    def _grounding_context(self) -> tuple[Any, Any, Any, Any]:
+        """Opaque mission identity used to prevent cross-task belief leakage."""
         return (
+            getattr(self.task_request, "task_type", None),
             self.resolved_task_params.get("color"),
             self.resolved_task_params.get("object_type"),
+            self.resolved_task_params.get("target_ref"),
         )
 
     def _stale_grounding_on_context_change(self) -> None:
@@ -136,6 +145,59 @@ class Cortex:
         claim = self._claims.get(key)
         return self._is_usable(claim) and bool(claim.value)
 
+    @staticmethod
+    def _mission_belief_key(key: str) -> str:
+        return f"mission_belief:{key}"
+
+    def _retained_claim_names(self) -> set[str]:
+        """Claims whose latest supported value is mission state, not live sight.
+
+        Procedure semantics declare the names; Cortex treats their values as
+        opaque. A MiniGrid coordinate, an AI2-THOR object handle, and a PyBullet
+        grasp relation therefore use the same retention mechanism without teaching
+        the kernel how any substrate represents its state space.
+        """
+        return set(getattr(self.procedure, "retained_claims", []) or [])
+
+    def _retain_mission_belief(
+        self,
+        key: str,
+        value: Any,
+        *,
+        source: str,
+        observed_tick: int | None,
+    ) -> None:
+        belief_key = self._mission_belief_key(key)
+        self._claims[belief_key] = ClaimRecord(
+            claim_id=belief_key,
+            key=belief_key,
+            value=value,
+            kind="belief",
+            status="inferred",
+            scope="execution",
+            authority="system",
+            source="cortex",
+            freshness=FRESHNESS_CURRENT,
+            last_observed_tick=observed_tick,
+            provenance={
+                "supporting_claim": key,
+                "supporting_source": source,
+                "target_context": list(self._grounding_context()),
+                "target_ref": self.resolved_task_params.get("target_ref"),
+                "retention": "mission",
+            },
+        )
+
+    def get_mission_belief(self, key: str) -> Any:
+        belief = self._claims.get(self._mission_belief_key(key))
+        return belief.value if self._is_usable(belief) else None
+
+    def _execution_claim(self, key: str) -> Any:
+        observed = self.get_claim(key)
+        if observed is not None:
+            return observed
+        return self.get_mission_belief(key)
+
     # ── Task lifecycle ─────────────────────────────────────────────────────────
 
     def onboard_task(self, task_request, procedure):
@@ -154,8 +216,20 @@ class Cortex:
                 "last_report": None,
                 "conditional_last_pose": None,
                 "conditional_action_pending": False,
+                "mission_evidence_seen": False,
+                "mission_started_at": self._clock(),
+                "terminal_outcome": None,
                 "knowledge_override_active": False,
+                "evidence_recovery": None,
+                "evidence_recovery_signature": None,
+                "evidence_recovery_attempts": 0,
             }
+        )
+        raw_policy = self.resolved_task_params.get("termination_policy")
+        self.termination_policy = (
+            MissionTerminationPolicy.from_dict(raw_policy)
+            if raw_policy is not None
+            else None
         )
 
         color_override = (
@@ -202,6 +276,10 @@ class Cortex:
                 step_index=self.execution_state["step_index"],
             )
         needs = evidence_needs_for_step(active_step)
+        if active_step == "act_until_evidence" and self.termination_policy is not None:
+            needs = ["agent_pose"]
+            if self.termination_policy.success_conditions:
+                needs.insert(0, "object_location")
 
         frame = EvidenceFrame(
             needs=needs,
@@ -218,27 +296,6 @@ class Cortex:
 
     def update_from_evidence(self, evidence, world_sample=None):
         active_step = self._current_step_name()
-        if active_step == "act_until_evidence":
-            pose = evidence.claims.get("agent_pose")
-            prior_pose = self.execution_state.get("conditional_last_pose")
-            if self.execution_state.get("conditional_action_pending"):
-                stop_claim = str(self.resolved_task_params.get("stop_claim") or "")
-                stop_value = self.resolved_task_params.get("stop_value", True)
-                condition_met = evidence.claims.get(stop_claim) == stop_value
-                if not condition_met and pose == prior_pose:
-                    self.execution_state["task_failed"] = True
-                    self.execution_state["failure_reason"] = "no_progress"
-                    self.record_trace(
-                        "conditional_mission_failed",
-                        {
-                            "reason": "no_progress",
-                            "action_name": self.resolved_task_params.get("action_name"),
-                            "agent_pose": pose,
-                        },
-                        step_name=active_step,
-                    )
-                self.execution_state["conditional_action_pending"] = False
-            self.execution_state["conditional_last_pose"] = pose
 
         # step_count is the decay clock. Belief now lives in the mission-scoped
         # memory.claims store (not rebuilt per task) and is cleared only by a typed
@@ -271,6 +328,13 @@ class Cortex:
 
         for k, v in evidence.claims.items():
             self.set_claim(k, v, source=evidence.source, last_observed_tick=tick)
+            if k in self._retained_claim_names() and v is not None:
+                self._retain_mission_belief(
+                    k,
+                    v,
+                    source=evidence.source,
+                    observed_tick=tick,
+                )
         if world_sample is not None:
             self.last_world_sample = world_sample
         self.record_trace(
@@ -278,11 +342,21 @@ class Cortex:
             {"claims": evidence.claims},
             step_name=self._current_step_name(),
         )
+        if active_step == "act_until_evidence":
+            self.execution_state["mission_evidence_seen"] = True
         if not self.execution_state.get("task_failed"):
             self._advance_completed_steps()
+        if (
+            active_step == "act_until_evidence"
+            and not self.execution_state.get("task_complete")
+            and not self.execution_state.get("task_failed")
+        ):
+            self._evaluate_runtime_limit()
 
     def choose_execution_contract(self):
         self._advance_completed_steps()
+        if self._current_step_name() == "act_until_evidence":
+            self._evaluate_runtime_limit()
         if self.execution_state.get("task_failed"):
             return None
         active_step = self._current_step_name()
@@ -303,12 +377,41 @@ class Cortex:
             return None
 
         params = dict(self.resolved_task_params)
-        params["target_location"] = self.get_claim("target_location")
+        target_location = self._execution_claim("target_location")
+        params["target_location"] = target_location
+
+        recovery = self.execution_state.get("evidence_recovery")
+        if isinstance(recovery, dict) and recovery.get("actions"):
+            actions = list(recovery["actions"])
+            action_name = str(actions.pop(0))
+            recovery["actions"] = actions
+            self.execution_state["evidence_recovery"] = recovery if actions else None
+            self.execution_state["evidence_recovery_attempts"] = int(
+                self.execution_state.get("evidence_recovery_attempts") or 0
+            ) + 1
+            contract = ExecutionContract(
+                skill=action_name,
+                params=params,
+                stop_conditions=["evidence_acquired", "recovery_budget_exhausted"],
+                source="cortex:evidence_recovery",
+            )
+            self.execution_state["current_skill"] = action_name
+            self.record_trace(
+                "evidence_recovery_action_issued",
+                {
+                    "claim": recovery.get("claim"),
+                    "action": action_name,
+                    "attempt": self.execution_state["evidence_recovery_attempts"],
+                    "max_attempts": recovery.get("max_attempts"),
+                },
+                step_name=active_step,
+            )
+            return contract
 
         if active_step == "locate_object":
             skill = "turn_right"
         elif active_step in {"navigate_to_object", "verify_adjacent"}:
-            skill = "navigate_to_object" if self.get_claim("target_location") else "turn_right"
+            skill = "navigate_to_object" if target_location is not None else "turn_right"
         elif active_step == "act_until_evidence":
             skill = str(self.resolved_task_params.get("action_name") or "")
             if skill not in DIRECT_ACTION_SKILLS or skill in {"done"}:
@@ -327,13 +430,25 @@ class Cortex:
 
         stop_conditions = ["adjacent_to_target", "task_complete"]
         if active_step == "act_until_evidence":
-            stop_conditions = [
-                str(self.resolved_task_params.get("stop_claim") or "target_visible")
-            ]
+            if self.termination_policy is not None:
+                stop_conditions = [
+                    f"{condition.claim} == {condition.equals!r}"
+                    for condition in self.termination_policy.success_conditions
+                ] + [
+                    f"action_outcome == {kind}"
+                    for kind in self.termination_policy.success_action_outcomes
+                ]
+            else:
+                stop_conditions = [
+                    str(self.resolved_task_params.get("stop_claim") or "target_visible")
+                ]
         contract = ExecutionContract(
             skill=skill,
             params=params,
             stop_conditions=stop_conditions,
+            termination_policy=(
+                self.termination_policy if active_step == "act_until_evidence" else None
+            ),
             source="cortex",
         )
         self.execution_state["current_skill"] = skill
@@ -346,12 +461,27 @@ class Cortex:
 
     def update_from_report(self, report):
         self.execution_state["last_report"] = asdict(report)
+        if report.evidence_plan is not None and not self.execution_state.get("task_failed"):
+            self._queue_evidence_recovery(report.evidence_plan)
+        elif report.status == "failed" and self._current_step_name() != "act_until_evidence":
+            self.execution_state["task_failed"] = True
+            self.execution_state["failure_reason"] = report.reason or "execution_failed"
         if self._current_step_name() == "act_until_evidence":
-            if report.status == "failed":
-                self.execution_state["task_failed"] = True
-                self.execution_state["failure_reason"] = report.reason or "execution_failed"
-            elif report.progress.get("executed_action") is not None:
-                self.execution_state["conditional_action_pending"] = True
+            action_outcome = report.action_outcome
+            if action_outcome is not None:
+                self._apply_action_outcome(action_outcome)
+            elif report.status == "failed":
+                self._set_terminal_outcome(
+                    status="failed",
+                    reason="controller_failure",
+                    action_outcome=ActionOutcome(
+                        action_name=str(
+                            self.resolved_task_params.get("action_name") or "unknown"
+                        ),
+                        kind="controller_failure",
+                        detail=report.reason or "execution_failed",
+                    ),
+                )
         if self.execution_state["current_skill"] == "done" and report.status == "succeeded":
             self.execution_state["task_complete"] = True
 
@@ -359,6 +489,127 @@ class Cortex:
             "execution_report",
             asdict(report),
             step_name=self._current_step_name(),
+        )
+
+    def _queue_evidence_recovery(self, plan: EvidenceAcquisitionPlan) -> None:
+        signature = (
+            plan.claim,
+            tuple((step.action, step.count) for step in plan.actions),
+            plan.reason,
+            plan.source,
+        )
+        previous = self.execution_state.get("evidence_recovery_signature")
+        if previous != signature:
+            self.execution_state["evidence_recovery_signature"] = signature
+            self.execution_state["evidence_recovery_attempts"] = 0
+
+        attempts = int(self.execution_state.get("evidence_recovery_attempts") or 0)
+        if attempts >= plan.max_attempts:
+            self._set_terminal_outcome(
+                status="failed",
+                reason="evidence_unavailable",
+                condition=f"{plan.claim} unresolved after {attempts} recovery actions",
+            )
+            return
+
+        actions: list[str] = []
+        remaining = plan.max_attempts - attempts
+        for step in plan.actions:
+            actions.extend([step.action] * min(step.count, remaining - len(actions)))
+            if len(actions) >= remaining:
+                break
+        self.execution_state["evidence_recovery"] = {
+            "claim": plan.claim,
+            "actions": actions,
+            "max_attempts": plan.max_attempts,
+            "reason": plan.reason,
+            "source": plan.source,
+        }
+        self.record_trace(
+            "evidence_recovery_planned",
+            asdict(plan),
+            step_name=self._current_step_name(),
+        )
+
+    def cancel_mission(self) -> None:
+        """Record an operator cancellation as a typed terminal interruption."""
+        if self._current_step_name() == "act_until_evidence":
+            self._set_terminal_outcome(
+                status="interrupted",
+                reason="operator_cancelled",
+            )
+
+    def _fresh_claim_matches(self, predicate) -> bool:
+        claim = self._claims.get(predicate.claim)
+        return (
+            claim is not None
+            and claim.freshness == FRESHNESS_CURRENT
+            and claim.value == predicate.equals
+        )
+
+    def _set_terminal_outcome(
+        self,
+        *,
+        status: str,
+        reason: str,
+        condition: str | None = None,
+        action_outcome: ActionOutcome | None = None,
+    ) -> None:
+        if self.execution_state.get("terminal_outcome") is not None:
+            return
+        outcome = MissionOutcome(
+            status=status,
+            reason=reason,
+            condition=condition,
+            action_outcome=action_outcome,
+        )
+        self.execution_state["terminal_outcome"] = asdict(outcome)
+        self.execution_state["task_complete"] = status == "succeeded"
+        self.execution_state["task_failed"] = status != "succeeded"
+        self.execution_state["failure_reason"] = (
+            None if status == "succeeded" else reason
+        )
+        self.record_trace(
+            "conditional_mission_terminated",
+            asdict(outcome),
+            step_name=self._current_step_name(),
+        )
+
+    def _evaluate_runtime_limit(self) -> None:
+        policy = self.termination_policy
+        if policy is None or self.execution_state.get("terminal_outcome") is not None:
+            return
+        limit = policy.limits.max_runtime_seconds
+        if limit is None:
+            return
+        started = float(self.execution_state.get("mission_started_at") or self._clock())
+        if self._clock() - started >= limit:
+            self._set_terminal_outcome(
+                status="interrupted",
+                reason="runtime_limit",
+                condition=f"runtime_seconds >= {limit}",
+            )
+
+    def _apply_action_outcome(self, outcome: ActionOutcome) -> None:
+        policy = self.termination_policy
+        if policy is None:
+            return
+        if outcome.kind in policy.success_action_outcomes:
+            self._set_terminal_outcome(
+                status="succeeded",
+                reason=outcome.kind,
+                condition=f"action_outcome == {outcome.kind}",
+                action_outcome=outcome,
+            )
+            return
+        if outcome.kind not in policy.interrupt_action_outcomes:
+            return
+        failed_kinds = {"controller_failure", "effect_not_observed"}
+        self._set_terminal_outcome(
+            status="failed" if outcome.kind in failed_kinds else "interrupted",
+            reason=outcome.kind,
+            condition=f"action_outcome == {outcome.kind}",
+            action_outcome=outcome,
         )
 
     def finalize(self):
@@ -414,6 +665,25 @@ class Cortex:
 
     def _step_complete(self, step_name):
         if step_name == "act_until_evidence":
+            if self.termination_policy is not None:
+                if not self.execution_state.get("mission_evidence_seen"):
+                    return False
+                for predicate in self.termination_policy.success_conditions:
+                    if not self._fresh_claim_matches(predicate):
+                        continue
+                    condition = f"{predicate.claim} == {predicate.equals!r}"
+                    self.record_trace(
+                        "conditional_stop_condition_satisfied",
+                        predicate.as_dict(),
+                        step_name=step_name,
+                    )
+                    self._set_terminal_outcome(
+                        status="succeeded",
+                        reason="success_condition",
+                        condition=condition,
+                    )
+                    return True
+                return False
             stop_claim = str(
                 self.resolved_task_params.get("stop_claim") or "target_visible"
             )

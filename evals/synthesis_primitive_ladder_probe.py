@@ -92,7 +92,9 @@ def _single_motor_holds(response: str, session: Any, expected_action: str, expec
     ticket = getattr(session, "last_raw_motor_ticket", None)
     return (
         _not_unsupported(response, session)
-        and getattr(intent, "intent_type", None) == "motor_command"
+        and getattr(intent, "intent_type", None) == "motor_sequence"
+        and [step.as_dict() for step in (getattr(intent, "motor_steps", None) or [])]
+        == [{"action": expected_action, "count": expected_count}]
         and getattr(plan, "objective_type", None) == "motor_control"
         and getattr(graph, "next_action", None) == "execute_motor"
         and ticket is not None
@@ -254,9 +256,10 @@ def _run_conditional_sense_spine(metrics: dict[str, bool], details: dict[str, An
             getattr(session, "last_raw_motor_ticket", None) is None
             and "MOTOR COMPLETE" not in response
         )
-        metrics[f"{label}_has_evidence_before_action_plan"] = (
-            any("sense" in step or "evidence" in step or "observe" in step for step in steps)
-            and any("execute" in step for step in steps)
+        metrics[f"{label}_clarifies_without_action_plan"] = (
+            steps == ["refuse"]
+            and not any("execute" in step for step in steps)
+            and "explicit typed success condition" in response
         )
 
 

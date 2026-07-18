@@ -58,9 +58,7 @@ OPERATOR_INTENT_TYPES = (
     "concept_forget",
     "procedure_recall",
     "sequence_instruction",
-    "motor_command",
     "motor_sequence",
-    "conditional_sense_motor",
     "mission_contract",
     "metric_query",
     "steering_directive",
@@ -101,6 +99,49 @@ CLAIM_STATUSES = (
 )
 CLAIM_FRESHNESS = ("current", "unverifiable", "stale", "unknown")
 CLAIM_AUTHORITIES = ("operator", "runtime", "system", "compiler", "sense", "spine")
+MISSION_SUCCESS_CLAIMS = ("target_visible", "door_state")
+ACTION_OUTCOME_KINDS = (
+    "executed",
+    "blocked",
+    "not_toggleable",
+    "no_item",
+    "inventory_full",
+    "empty_inventory",
+    "budget_exhausted",
+    "environment_terminated",
+    "environment_truncated",
+    "controller_failure",
+    "effect_not_observed",
+)
+ACTION_EFFECTS = (
+    "none",
+    "pose_changed",
+    "orientation_changed",
+    "object_state_changed",
+    "inventory_changed",
+    "episode_terminated",
+    "unknown",
+)
+MISSION_OUTCOME_STATUSES = ("succeeded", "interrupted", "failed")
+MISSION_PLAN_NODE_KINDS = (
+    "act",
+    "observe",
+    "report",
+    "branch",
+    "select",
+    "mission",
+    "invoke",
+)
+MISSION_PLAN_OBSERVATIONS = ("scene_objects",)
+MISSION_PLAN_REPORT_SOURCES = ("scene", "binding")
+MISSION_PLAN_PREDICATES = ("count_greater_than",)
+MISSION_TERMINAL_REASONS = (
+    "success_condition",
+    *ACTION_OUTCOME_KINDS,
+    "runtime_limit",
+    "operator_cancelled",
+    "evidence_unavailable",
+)
 GROUNDING_QUERY_COMPARISONS = ("above", "below", "within", "at_least", "at_most")
 OPERATOR_TASK_TYPES = ("go_to_object",)
 # TECH-DEBT(operator-colors): this is MiniGrid's palette hardcoded as the schema-level
@@ -1706,6 +1747,1022 @@ class MotorStep:
         return {"action": self.action, "count": self.count}
 
 
+@dataclass(frozen=True)
+class ClaimPredicate:
+    """A fresh claim equality that may successfully terminate a mission."""
+
+    claim: str
+    equals: bool | str | int | float | None
+
+    def __post_init__(self) -> None:
+        if self.claim not in MISSION_SUCCESS_CLAIMS:
+            raise SchemaValidationError(
+                "ClaimPredicate.claim must be one of: "
+                + ", ".join(MISSION_SUCCESS_CLAIMS)
+            )
+        if not isinstance(self.equals, (bool, str, int, float, type(None))):
+            raise SchemaValidationError("ClaimPredicate.equals must be a scalar")
+
+    @classmethod
+    def from_dict(cls, data: Any, *, label: str = "ClaimPredicate") -> ClaimPredicate:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("claim", "equals"), label)
+        return cls(
+            claim=_ensure_str(mapping["claim"], f"{label}.claim"),
+            equals=mapping["equals"],
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"claim": self.claim, "equals": self.equals}
+
+
+@dataclass(frozen=True)
+class MissionLimits:
+    max_steps: int | None = None
+    max_runtime_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            self.max_steps is not None
+            and (
+                isinstance(self.max_steps, bool)
+                or not isinstance(self.max_steps, int)
+                or self.max_steps < 0
+            )
+        ):
+            raise SchemaValidationError("MissionLimits.max_steps must be an integer >= 0 or null")
+        if (
+            self.max_runtime_seconds is not None
+            and (
+                isinstance(self.max_runtime_seconds, bool)
+                or not isinstance(self.max_runtime_seconds, (int, float))
+                or self.max_runtime_seconds <= 0
+            )
+        ):
+            raise SchemaValidationError(
+                "MissionLimits.max_runtime_seconds must be a number > 0 or null"
+            )
+
+    @classmethod
+    def from_dict(cls, data: Any, *, label: str = "MissionLimits") -> MissionLimits:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("max_steps", "max_runtime_seconds"), label)
+        runtime = mapping["max_runtime_seconds"]
+        return cls(
+            max_steps=mapping["max_steps"],
+            max_runtime_seconds=float(runtime) if runtime is not None else None,
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "max_steps": self.max_steps,
+            "max_runtime_seconds": self.max_runtime_seconds,
+        }
+
+
+@dataclass(frozen=True)
+class MissionTerminationPolicy:
+    """Typed successful exits, runtime interrupts, and finite limits."""
+
+    success_conditions: list[ClaimPredicate]
+    success_action_outcomes: list[str]
+    interrupt_action_outcomes: list[str]
+    limits: MissionLimits
+
+    def __post_init__(self) -> None:
+        if not self.success_conditions and not self.success_action_outcomes:
+            raise SchemaValidationError(
+                "MissionTerminationPolicy requires at least one success condition"
+            )
+        unknown = sorted(
+            (
+                set(self.success_action_outcomes)
+                | set(self.interrupt_action_outcomes)
+            )
+            - set(ACTION_OUTCOME_KINDS)
+        )
+        if unknown:
+            raise SchemaValidationError(
+                "MissionTerminationPolicy has unsupported action outcomes: "
+                + ", ".join(unknown)
+            )
+        overlap = sorted(
+            set(self.success_action_outcomes) & set(self.interrupt_action_outcomes)
+        )
+        if overlap:
+            raise SchemaValidationError(
+                "Action outcomes cannot be both success and interrupt conditions: "
+                + ", ".join(overlap)
+            )
+        classified = set(self.success_action_outcomes) | set(
+            self.interrupt_action_outcomes
+        )
+        if "executed" in classified:
+            raise SchemaValidationError(
+                "Action outcome executed cannot terminate a conditional mission"
+            )
+        required_terminal = set(ACTION_OUTCOME_KINDS) - {"executed"}
+        if classified != required_terminal:
+            missing = sorted(required_terminal - classified)
+            raise SchemaValidationError(
+                "MissionTerminationPolicy must classify every non-executed action "
+                "outcome exactly once; missing: " + ", ".join(missing)
+            )
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        *,
+        label: str = "MissionTerminationPolicy",
+    ) -> MissionTerminationPolicy:
+        mapping = _ensure_dict(data, label)
+        _check_keys(
+            mapping,
+            (
+                "success_conditions",
+                "success_action_outcomes",
+                "interrupt_action_outcomes",
+                "limits",
+            ),
+            label,
+        )
+        return cls(
+            success_conditions=[
+                ClaimPredicate.from_dict(
+                    condition,
+                    label=f"{label}.success_conditions[{idx}]",
+                )
+                for idx, condition in enumerate(
+                    _ensure_list(mapping["success_conditions"], f"{label}.success_conditions")
+                )
+            ],
+            success_action_outcomes=_ensure_str_list(
+                mapping["success_action_outcomes"],
+                f"{label}.success_action_outcomes",
+            ),
+            interrupt_action_outcomes=_ensure_str_list(
+                mapping["interrupt_action_outcomes"],
+                f"{label}.interrupt_action_outcomes",
+            ),
+            limits=MissionLimits.from_dict(
+                mapping["limits"],
+                label=f"{label}.limits",
+            ),
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "success_conditions": [condition.as_dict() for condition in self.success_conditions],
+            "success_action_outcomes": list(self.success_action_outcomes),
+            "interrupt_action_outcomes": list(self.interrupt_action_outcomes),
+            "limits": self.limits.as_dict(),
+        }
+
+
+@dataclass(frozen=True)
+class MissionContractRequest:
+    """Narrow semantic ingress for a conditional mission.
+
+    The compiler chooses meaning here. Trusted code later supplies identifiers,
+    validated procedure metadata, capability closure, and exhaustive interrupt
+    classification when it materializes the executable MissionContract.
+    """
+
+    mission_kind: str
+    action_name: str
+    target: dict[str, Any] | None
+    success_conditions: list[ClaimPredicate]
+    success_action_outcomes: list[str]
+    limits: MissionLimits
+    confidence: float = 0.0
+    reason: str = ""
+
+    _FIELDS: ClassVar[tuple[str, ...]] = (
+        "mission_kind",
+        "action_name",
+        "target",
+        "success_conditions",
+        "success_action_outcomes",
+        "limits",
+        "confidence",
+        "reason",
+    )
+
+    def __post_init__(self) -> None:
+        if self.mission_kind != "act_until_evidence":
+            raise SchemaValidationError(
+                "MissionContractRequest.mission_kind must be act_until_evidence"
+            )
+        if self.action_name not in DIRECT_ACTION_SKILLS - {"done"}:
+            raise SchemaValidationError(
+                "MissionContractRequest.action_name must be one of: "
+                + ", ".join(sorted(DIRECT_ACTION_SKILLS - {"done"}))
+            )
+        if not self.success_conditions and not self.success_action_outcomes:
+            raise SchemaValidationError(
+                "MissionContractRequest requires at least one successful exit"
+            )
+        invalid_outcomes = sorted(
+            set(self.success_action_outcomes) - (set(ACTION_OUTCOME_KINDS) - {"executed"})
+        )
+        if invalid_outcomes:
+            raise SchemaValidationError(
+                "MissionContractRequest has unsupported successful action outcomes: "
+                + ", ".join(invalid_outcomes)
+            )
+        if len(set(self.success_action_outcomes)) != len(self.success_action_outcomes):
+            raise SchemaValidationError(
+                "MissionContractRequest success_action_outcomes must be unique"
+            )
+        if self.success_conditions and not (
+            isinstance(self.target, dict) and self.target.get("object_type")
+        ):
+            raise SchemaValidationError(
+                "Claim-terminated MissionContractRequest requires a typed target"
+            )
+        if not self.success_conditions and self.target is not None:
+            raise SchemaValidationError(
+                "Action-outcome-only MissionContractRequest target must be null"
+            )
+        if self.limits.max_steps is None and self.limits.max_runtime_seconds is None:
+            raise SchemaValidationError(
+                "MissionContractRequest requires a finite step or runtime limit"
+            )
+        if self.limits.max_steps == 0:
+            raise SchemaValidationError(
+                "MissionContractRequest.limits.max_steps must be positive or null"
+            )
+        if not 0.0 <= self.confidence <= 1.0:
+            raise SchemaValidationError(
+                "MissionContractRequest.confidence must be between 0 and 1"
+            )
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        *,
+        object_types: tuple[str, ...] | list[str] | None = None,
+    ) -> MissionContractRequest:
+        mapping = _ensure_dict(data, "MissionContractRequest")
+        _check_keys(mapping, cls._FIELDS, "MissionContractRequest")
+        return cls(
+            mission_kind=_ensure_str(
+                mapping.get("mission_kind"),
+                "MissionContractRequest.mission_kind",
+            ),
+            action_name=_ensure_str(
+                mapping.get("action_name"),
+                "MissionContractRequest.action_name",
+            ),
+            target=_ensure_operator_target(
+                mapping.get("target"),
+                "MissionContractRequest.target",
+                object_types=object_types,
+            ),
+            success_conditions=[
+                ClaimPredicate.from_dict(
+                    item,
+                    label=f"MissionContractRequest.success_conditions[{idx}]",
+                )
+                for idx, item in enumerate(
+                    _ensure_list(
+                        mapping.get("success_conditions"),
+                        "MissionContractRequest.success_conditions",
+                    )
+                )
+            ],
+            success_action_outcomes=_ensure_str_list(
+                mapping.get("success_action_outcomes"),
+                "MissionContractRequest.success_action_outcomes",
+            ),
+            limits=MissionLimits.from_dict(
+                mapping.get("limits"),
+                label="MissionContractRequest.limits",
+            ),
+            confidence=_ensure_float(
+                mapping.get("confidence"),
+                "MissionContractRequest.confidence",
+            ),
+            reason=_ensure_str(
+                mapping.get("reason", ""),
+                "MissionContractRequest.reason",
+            ),
+        )
+
+    @property
+    def termination_policy(self) -> MissionTerminationPolicy:
+        successful = list(self.success_action_outcomes)
+        return MissionTerminationPolicy(
+            success_conditions=list(self.success_conditions),
+            success_action_outcomes=successful,
+            interrupt_action_outcomes=[
+                outcome
+                for outcome in ACTION_OUTCOME_KINDS
+                if outcome != "executed" and outcome not in successful
+            ],
+            limits=self.limits,
+        )
+
+    @property
+    def required_capabilities(self) -> list[str]:
+        return [
+            *(
+                ["sensing.find_object_by_color_type"]
+                if self.success_conditions
+                else []
+            ),
+            f"action.{self.action_name}",
+            "task.act_until_evidence",
+        ]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "mission_kind": self.mission_kind,
+            "action_name": self.action_name,
+            "target": dict(self.target) if self.target is not None else None,
+            "success_conditions": [item.as_dict() for item in self.success_conditions],
+            "success_action_outcomes": list(self.success_action_outcomes),
+            "limits": self.limits.as_dict(),
+            "confidence": self.confidence,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
+class MissionPlanAct:
+    action: str
+    count: int
+
+    def __post_init__(self) -> None:
+        if self.action not in DIRECT_ACTION_SKILLS - {"done"}:
+            raise SchemaValidationError(
+                "MissionPlanAct.action must be a non-terminal direct action"
+            )
+        if isinstance(self.count, bool) or not isinstance(self.count, int) or self.count < 1:
+            raise SchemaValidationError("MissionPlanAct.count must be an integer >= 1")
+
+    @classmethod
+    def from_dict(cls, data: Any, *, label: str = "MissionPlanAct") -> MissionPlanAct:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("action", "count"), label)
+        count = mapping.get("count")
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise SchemaValidationError(f"{label}.count must be an integer")
+        return cls(action=_ensure_str(mapping.get("action"), f"{label}.action"), count=count)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"action": self.action, "count": self.count}
+
+
+@dataclass(frozen=True)
+class MissionPlanObserve:
+    query: str
+    object_type: str | None
+    bind: str
+
+    def __post_init__(self) -> None:
+        if self.query not in MISSION_PLAN_OBSERVATIONS:
+            raise SchemaValidationError(
+                "MissionPlanObserve.query must be one of: "
+                + ", ".join(MISSION_PLAN_OBSERVATIONS)
+            )
+        if not self.bind:
+            raise SchemaValidationError("MissionPlanObserve.bind must be non-empty")
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        *,
+        label: str = "MissionPlanObserve",
+        object_types: tuple[str, ...] | list[str] | None = None,
+    ) -> MissionPlanObserve:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("query", "object_type", "bind"), label)
+        object_type = _ensure_optional_str(mapping.get("object_type"), f"{label}.object_type")
+        _validate_object_type(object_type, label, object_types)
+        return cls(
+            query=_ensure_str(mapping.get("query"), f"{label}.query"),
+            object_type=object_type,
+            bind=_ensure_str(mapping.get("bind"), f"{label}.bind"),
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"query": self.query, "object_type": self.object_type, "bind": self.bind}
+
+
+@dataclass(frozen=True)
+class MissionPlanReport:
+    source: str
+    binding: str | None
+
+    def __post_init__(self) -> None:
+        if self.source not in MISSION_PLAN_REPORT_SOURCES:
+            raise SchemaValidationError(
+                "MissionPlanReport.source must be one of: "
+                + ", ".join(MISSION_PLAN_REPORT_SOURCES)
+            )
+        if self.source == "binding" and not self.binding:
+            raise SchemaValidationError("MissionPlanReport binding source requires binding")
+        if self.source == "scene" and self.binding is not None:
+            raise SchemaValidationError("MissionPlanReport scene source requires binding=null")
+
+    @classmethod
+    def from_dict(cls, data: Any, *, label: str = "MissionPlanReport") -> MissionPlanReport:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("source", "binding"), label)
+        return cls(
+            source=_ensure_str(mapping.get("source"), f"{label}.source"),
+            binding=_ensure_optional_str(mapping.get("binding"), f"{label}.binding"),
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"source": self.source, "binding": self.binding}
+
+
+@dataclass(frozen=True)
+class MissionPlanPredicate:
+    operator: str
+    binding: str
+    value: int
+
+    def __post_init__(self) -> None:
+        if self.operator not in MISSION_PLAN_PREDICATES:
+            raise SchemaValidationError(
+                "MissionPlanPredicate.operator must be one of: "
+                + ", ".join(MISSION_PLAN_PREDICATES)
+            )
+        if not self.binding:
+            raise SchemaValidationError("MissionPlanPredicate.binding must be non-empty")
+        if isinstance(self.value, bool) or not isinstance(self.value, int) or self.value < 0:
+            raise SchemaValidationError("MissionPlanPredicate.value must be an integer >= 0")
+
+    @classmethod
+    def from_dict(
+        cls, data: Any, *, label: str = "MissionPlanPredicate"
+    ) -> MissionPlanPredicate:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("operator", "binding", "value"), label)
+        value = mapping.get("value")
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise SchemaValidationError(f"{label}.value must be an integer")
+        return cls(
+            operator=_ensure_str(mapping.get("operator"), f"{label}.operator"),
+            binding=_ensure_str(mapping.get("binding"), f"{label}.binding"),
+            value=value,
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"operator": self.operator, "binding": self.binding, "value": self.value}
+
+
+@dataclass(frozen=True)
+class MissionPlanBranch:
+    predicate: MissionPlanPredicate
+
+    @classmethod
+    def from_dict(cls, data: Any, *, label: str = "MissionPlanBranch") -> MissionPlanBranch:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("predicate",), label)
+        return cls(
+            predicate=MissionPlanPredicate.from_dict(
+                mapping.get("predicate"), label=f"{label}.predicate"
+            )
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"predicate": self.predicate.as_dict()}
+
+
+@dataclass(frozen=True)
+class MissionPlanSelect:
+    source_binding: str
+    target_binding: str
+    object_type: str
+    relation: str
+    distance_metric: str
+    distance_reference: str
+
+    def __post_init__(self) -> None:
+        if self.relation != "closest":
+            raise SchemaValidationError("MissionPlanSelect.relation must be closest")
+        if not self.source_binding or not self.target_binding:
+            raise SchemaValidationError("MissionPlanSelect bindings must be non-empty")
+        if not self.object_type:
+            raise SchemaValidationError("MissionPlanSelect.object_type must be non-empty")
+        if self.distance_reference not in OPERATOR_DISTANCE_REFERENCES:
+            raise SchemaValidationError(
+                "MissionPlanSelect.distance_reference must be an approved reference"
+            )
+        if self.distance_metric not in OPERATOR_DISTANCE_METRICS:
+            raise SchemaValidationError(
+                "MissionPlanSelect.distance_metric must be an approved metric"
+            )
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        *,
+        label: str = "MissionPlanSelect",
+        object_types: tuple[str, ...] | list[str] | None = None,
+    ) -> MissionPlanSelect:
+        mapping = _ensure_dict(data, label)
+        fields = (
+            "source_binding",
+            "target_binding",
+            "object_type",
+            "relation",
+            "distance_metric",
+            "distance_reference",
+        )
+        _check_keys(mapping, fields, label)
+        object_type = _ensure_str(mapping.get("object_type"), f"{label}.object_type")
+        _validate_object_type(object_type, label, object_types)
+        return cls(
+            source_binding=_ensure_str(
+                mapping.get("source_binding"), f"{label}.source_binding"
+            ),
+            target_binding=_ensure_str(
+                mapping.get("target_binding"), f"{label}.target_binding"
+            ),
+            object_type=object_type,
+            relation=_ensure_str(mapping.get("relation"), f"{label}.relation"),
+            distance_metric=_ensure_str(
+                mapping.get("distance_metric"), f"{label}.distance_metric"
+            ),
+            distance_reference=_ensure_str(
+                mapping.get("distance_reference"), f"{label}.distance_reference"
+            ),
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "source_binding": self.source_binding,
+            "target_binding": self.target_binding,
+            "object_type": self.object_type,
+            "relation": self.relation,
+            "distance_metric": self.distance_metric,
+            "distance_reference": self.distance_reference,
+        }
+
+
+@dataclass(frozen=True)
+class MissionPlanMission:
+    """One bounded MissionContractRequest composed inside a control-flow graph."""
+
+    contract: MissionContractRequest
+    target_binding: str | None
+
+    def __post_init__(self) -> None:
+        if self.target_binding is None:
+            return
+        if not self.target_binding:
+            raise SchemaValidationError(
+                "MissionPlanMission.target_binding must be non-empty or null"
+            )
+        if self.contract.target is None:
+            raise SchemaValidationError(
+                "MissionPlanMission cannot bind a target from a target-free contract"
+            )
+        has_visible_success = any(
+            condition.claim == "target_visible" and condition.equals is True
+            for condition in self.contract.success_conditions
+        )
+        if not has_visible_success:
+            raise SchemaValidationError(
+                "MissionPlanMission target binding requires target_visible success"
+            )
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        *,
+        label: str = "MissionPlanMission",
+        object_types: tuple[str, ...] | list[str] | None = None,
+    ) -> MissionPlanMission:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("contract", "target_binding"), label)
+        return cls(
+            contract=MissionContractRequest.from_dict(
+                mapping.get("contract"), object_types=object_types
+            ),
+            target_binding=_ensure_optional_str(
+                mapping.get("target_binding"), f"{label}.target_binding"
+            ),
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "contract": self.contract.as_dict(),
+            "target_binding": self.target_binding,
+        }
+
+
+@dataclass(frozen=True)
+class MissionPlanInvoke:
+    task_type: str
+    object_type: str
+    target_binding: str
+
+    def __post_init__(self) -> None:
+        if self.task_type not in OPERATOR_TASK_TYPES:
+            raise SchemaValidationError(
+                "MissionPlanInvoke.task_type must be one of: "
+                + ", ".join(OPERATOR_TASK_TYPES)
+            )
+        if not self.object_type or not self.target_binding:
+            raise SchemaValidationError("MissionPlanInvoke target fields must be non-empty")
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        *,
+        label: str = "MissionPlanInvoke",
+        object_types: tuple[str, ...] | list[str] | None = None,
+    ) -> MissionPlanInvoke:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("task_type", "object_type", "target_binding"), label)
+        object_type = _ensure_str(mapping.get("object_type"), f"{label}.object_type")
+        _validate_object_type(object_type, label, object_types)
+        return cls(
+            task_type=_ensure_str(mapping.get("task_type"), f"{label}.task_type"),
+            object_type=object_type,
+            target_binding=_ensure_str(
+                mapping.get("target_binding"), f"{label}.target_binding"
+            ),
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "task_type": self.task_type,
+            "object_type": self.object_type,
+            "target_binding": self.target_binding,
+        }
+
+
+@dataclass(frozen=True)
+class MissionPlanNode:
+    node_id: str
+    kind: str
+    act: MissionPlanAct | None
+    observe: MissionPlanObserve | None
+    report: MissionPlanReport | None
+    branch: MissionPlanBranch | None
+    select: MissionPlanSelect | None
+    mission: MissionPlanMission | None
+    invoke: MissionPlanInvoke | None
+    next_node: str | None
+    when_true: str | None
+    when_false: str | None
+
+    _PAYLOAD_FIELDS: ClassVar[tuple[str, ...]] = (
+        "act", "observe", "report", "branch", "select", "mission", "invoke"
+    )
+
+    def __post_init__(self) -> None:
+        if not self.node_id:
+            raise SchemaValidationError("MissionPlanNode.node_id must be non-empty")
+        if self.kind not in MISSION_PLAN_NODE_KINDS:
+            raise SchemaValidationError(
+                "MissionPlanNode.kind must be one of: " + ", ".join(MISSION_PLAN_NODE_KINDS)
+            )
+        populated = [field_name for field_name in self._PAYLOAD_FIELDS if getattr(self, field_name) is not None]
+        if populated != [self.kind]:
+            raise SchemaValidationError(
+                f"MissionPlanNode kind={self.kind} requires exactly its {self.kind} payload"
+            )
+        if self.kind == "branch":
+            if self.next_node is not None or self.when_true is None:
+                raise SchemaValidationError(
+                    "MissionPlan branch requires next_node=null and a when_true edge"
+                )
+        elif self.when_true is not None or self.when_false is not None:
+            raise SchemaValidationError(
+                "Only MissionPlan branch nodes may define when_true/when_false"
+            )
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        *,
+        label: str = "MissionPlanNode",
+        object_types: tuple[str, ...] | list[str] | None = None,
+    ) -> MissionPlanNode:
+        mapping = _ensure_dict(data, label)
+        fields = (
+            "node_id", "kind", *cls._PAYLOAD_FIELDS, "next_node", "when_true", "when_false"
+        )
+        _check_keys(mapping, fields, label)
+        return cls(
+            node_id=_ensure_str(mapping.get("node_id"), f"{label}.node_id"),
+            kind=_ensure_str(mapping.get("kind"), f"{label}.kind"),
+            act=(
+                MissionPlanAct.from_dict(mapping["act"], label=f"{label}.act")
+                if mapping.get("act") is not None
+                else None
+            ),
+            observe=(
+                MissionPlanObserve.from_dict(
+                    mapping["observe"], label=f"{label}.observe", object_types=object_types
+                )
+                if mapping.get("observe") is not None
+                else None
+            ),
+            report=(
+                MissionPlanReport.from_dict(mapping["report"], label=f"{label}.report")
+                if mapping.get("report") is not None
+                else None
+            ),
+            branch=(
+                MissionPlanBranch.from_dict(mapping["branch"], label=f"{label}.branch")
+                if mapping.get("branch") is not None
+                else None
+            ),
+            select=(
+                MissionPlanSelect.from_dict(
+                    mapping["select"], label=f"{label}.select", object_types=object_types
+                )
+                if mapping.get("select") is not None
+                else None
+            ),
+            mission=(
+                MissionPlanMission.from_dict(
+                    mapping["mission"],
+                    label=f"{label}.mission",
+                    object_types=object_types,
+                )
+                if mapping.get("mission") is not None
+                else None
+            ),
+            invoke=(
+                MissionPlanInvoke.from_dict(
+                    mapping["invoke"], label=f"{label}.invoke", object_types=object_types
+                )
+                if mapping.get("invoke") is not None
+                else None
+            ),
+            next_node=_ensure_optional_str(mapping.get("next_node"), f"{label}.next_node"),
+            when_true=_ensure_optional_str(mapping.get("when_true"), f"{label}.when_true"),
+            when_false=_ensure_optional_str(mapping.get("when_false"), f"{label}.when_false"),
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "kind": self.kind,
+            **{
+                field_name: (
+                    getattr(self, field_name).as_dict()
+                    if getattr(self, field_name) is not None
+                    else None
+                )
+                for field_name in self._PAYLOAD_FIELDS
+            },
+            "next_node": self.next_node,
+            "when_true": self.when_true,
+            "when_false": self.when_false,
+        }
+
+
+@dataclass(frozen=True)
+class MissionPlanLimits:
+    max_nodes: int
+    max_steps: int
+    max_runtime_seconds: float | None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.max_nodes, bool) or not isinstance(self.max_nodes, int) or not 1 <= self.max_nodes <= 64:
+            raise SchemaValidationError("MissionPlanLimits.max_nodes must be from 1 to 64")
+        if isinstance(self.max_steps, bool) or not isinstance(self.max_steps, int) or self.max_steps < 1:
+            raise SchemaValidationError("MissionPlanLimits.max_steps must be a positive integer")
+        if self.max_runtime_seconds is not None and self.max_runtime_seconds <= 0:
+            raise SchemaValidationError(
+                "MissionPlanLimits.max_runtime_seconds must be positive or null"
+            )
+
+    @classmethod
+    def from_dict(cls, data: Any, *, label: str = "MissionPlanLimits") -> MissionPlanLimits:
+        mapping = _ensure_dict(data, label)
+        _check_keys(mapping, ("max_nodes", "max_steps", "max_runtime_seconds"), label)
+        max_nodes = mapping.get("max_nodes")
+        max_steps = mapping.get("max_steps")
+        runtime = mapping.get("max_runtime_seconds")
+        if isinstance(max_nodes, bool) or not isinstance(max_nodes, int):
+            raise SchemaValidationError(f"{label}.max_nodes must be an integer")
+        if isinstance(max_steps, bool) or not isinstance(max_steps, int):
+            raise SchemaValidationError(f"{label}.max_steps must be an integer")
+        if runtime is not None and (isinstance(runtime, bool) or not isinstance(runtime, (int, float))):
+            raise SchemaValidationError(f"{label}.max_runtime_seconds must be numeric or null")
+        return cls(max_nodes=max_nodes, max_steps=max_steps, max_runtime_seconds=runtime)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "max_nodes": self.max_nodes,
+            "max_steps": self.max_steps,
+            "max_runtime_seconds": self.max_runtime_seconds,
+        }
+
+
+@dataclass(frozen=True)
+class MissionPlanRequest:
+    """Compiler-authored semantics for a bounded, typed control-flow mission."""
+
+    mission_kind: str
+    entry_node: str
+    nodes: list[MissionPlanNode]
+    limits: MissionPlanLimits
+    confidence: float = 0.0
+    reason: str = ""
+
+    _FIELDS: ClassVar[tuple[str, ...]] = (
+        "mission_kind", "entry_node", "nodes", "limits", "confidence", "reason"
+    )
+
+    def __post_init__(self) -> None:
+        if self.mission_kind != "control_flow":
+            raise SchemaValidationError("MissionPlanRequest.mission_kind must be control_flow")
+        if not self.nodes:
+            raise SchemaValidationError("MissionPlanRequest requires at least one node")
+        if len(self.nodes) > self.limits.max_nodes:
+            raise SchemaValidationError("MissionPlanRequest exceeds limits.max_nodes")
+        ids = [node.node_id for node in self.nodes]
+        if len(set(ids)) != len(ids):
+            raise SchemaValidationError("MissionPlanRequest node IDs must be unique")
+        known = set(ids)
+        if self.entry_node not in known:
+            raise SchemaValidationError("MissionPlanRequest entry_node references unknown node")
+        for node in self.nodes:
+            for edge_name, destination in (
+                ("next_node", node.next_node),
+                ("when_true", node.when_true),
+                ("when_false", node.when_false),
+            ):
+                if destination is not None and destination not in known:
+                    raise SchemaValidationError(
+                        f"MissionPlanRequest {node.node_id}.{edge_name} references unknown node {destination!r}"
+                    )
+        adjacency = {
+            node.node_id: [
+                destination
+                for destination in (node.next_node, node.when_true, node.when_false)
+                if destination is not None
+            ]
+            for node in self.nodes
+        }
+
+        def reachable_from(start: str) -> set[str]:
+            reached: set[str] = set()
+            pending = [start]
+            while pending:
+                current = pending.pop()
+                if current in reached:
+                    continue
+                reached.add(current)
+                pending.extend(adjacency[current])
+            return reached
+
+        reachable = reachable_from(self.entry_node)
+        unreachable = sorted(known - reachable)
+        if unreachable:
+            raise SchemaValidationError(
+                "MissionPlanRequest contains unreachable nodes: " + ", ".join(unreachable)
+            )
+
+        producers: dict[str, str] = {}
+        for node in self.nodes:
+            binding = None
+            if node.observe is not None:
+                binding = node.observe.bind
+            elif node.select is not None:
+                binding = node.select.target_binding
+            elif node.mission is not None:
+                binding = node.mission.target_binding
+            if binding is None:
+                continue
+            if binding in producers:
+                raise SchemaValidationError(
+                    f"MissionPlanRequest binding {binding!r} has multiple producers"
+                )
+            producers[binding] = node.node_id
+
+        consumers: list[tuple[str, str]] = []
+        for node in self.nodes:
+            if node.report is not None and node.report.binding is not None:
+                consumers.append((node.report.binding, node.node_id))
+            if node.branch is not None:
+                consumers.append((node.branch.predicate.binding, node.node_id))
+            if node.select is not None:
+                consumers.append((node.select.source_binding, node.node_id))
+            if node.invoke is not None:
+                consumers.append((node.invoke.target_binding, node.node_id))
+        for binding, consumer_id in consumers:
+            producer_id = producers.get(binding)
+            if producer_id is None:
+                raise SchemaValidationError(
+                    f"MissionPlanRequest references undefined binding {binding!r}"
+                )
+            if consumer_id not in reachable_from(producer_id):
+                raise SchemaValidationError(
+                    f"MissionPlanRequest consumes binding {binding!r} before its producer"
+                )
+        if not 0.0 <= self.confidence <= 1.0:
+            raise SchemaValidationError("MissionPlanRequest.confidence must be between 0 and 1")
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Any,
+        *,
+        object_types: tuple[str, ...] | list[str] | None = None,
+    ) -> MissionPlanRequest:
+        mapping = _ensure_dict(data, "MissionPlanRequest")
+        _check_keys(mapping, cls._FIELDS, "MissionPlanRequest")
+        return cls(
+            mission_kind=_ensure_str(
+                mapping.get("mission_kind"), "MissionPlanRequest.mission_kind"
+            ),
+            entry_node=_ensure_str(
+                mapping.get("entry_node"), "MissionPlanRequest.entry_node"
+            ),
+            nodes=[
+                MissionPlanNode.from_dict(
+                    item,
+                    label=f"MissionPlanRequest.nodes[{idx}]",
+                    object_types=object_types,
+                )
+                for idx, item in enumerate(
+                    _ensure_list(mapping.get("nodes"), "MissionPlanRequest.nodes")
+                )
+            ],
+            limits=MissionPlanLimits.from_dict(
+                mapping.get("limits"), label="MissionPlanRequest.limits"
+            ),
+            confidence=_ensure_float(
+                mapping.get("confidence"), "MissionPlanRequest.confidence"
+            ),
+            reason=_ensure_str(mapping.get("reason", ""), "MissionPlanRequest.reason"),
+        )
+
+    def required_capabilities_for(self, planning_semantics: Any | None = None) -> list[str]:
+        handles: list[str] = []
+        for node in self.nodes:
+            if node.act is not None:
+                handles.append(f"action.{node.act.action}")
+            elif node.observe is not None:
+                handles.append("sensing.parse_grid_objects")
+            elif node.select is not None:
+                selector = node.select
+                handle = (
+                    planning_semantics.capability_handle(
+                        "closest",
+                        metric=selector.distance_metric,
+                        reference=selector.distance_reference,
+                        object_type=selector.object_type,
+                    )
+                    if planning_semantics is not None
+                    else (
+                        f"grounding.closest_{selector.object_type}."
+                        f"{selector.distance_metric}.{selector.distance_reference}"
+                    )
+                )
+                if handle is not None:
+                    handles.append(handle)
+            elif node.mission is not None:
+                handles.extend(node.mission.contract.required_capabilities)
+            elif node.invoke is not None:
+                handle = (
+                    planning_semantics.task_handle(
+                        node.invoke.task_type,
+                        node.invoke.object_type,
+                    )
+                    if planning_semantics is not None
+                    else f"task.{node.invoke.task_type}.{node.invoke.object_type}"
+                )
+                if handle is not None:
+                    handles.append(handle)
+        return list(dict.fromkeys(handles))
+
+    @property
+    def required_capabilities(self) -> list[str]:
+        return self.required_capabilities_for()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "mission_kind": self.mission_kind,
+            "entry_node": self.entry_node,
+            "nodes": [node.as_dict() for node in self.nodes],
+            "limits": self.limits.as_dict(),
+            "confidence": self.confidence,
+            "reason": self.reason,
+        }
+
+
 @dataclass
 class OperatorIntent:
     intent_type: str
@@ -1734,15 +2791,40 @@ class OperatorIntent:
     utterance_steps: list[str] | None = None
     # motor_sequence: canonical low-level actions; free text is never accepted here
     motor_steps: list[MotorStep] | None = None
-    # motor_command: explicit low-level action primitive authorized by RawMotorTicket
-    action_name: str | None = None    # key in ACTION_PRIMITIVES (e.g. "move_forward")
-    repeat_count: int | None = None   # number of times to execute (>= 1)
     # mission_contract: L4 goal — ordered task sequence with abort-on-failure
     mission_steps: list[str] | None = None  # raw utterance for each task in the mission
     # structured distillation of the selection objective; drives objective-based validation
     selection_objective: SelectionObjective | None = None
     # Phase 13A: typed steering layer attached to an action intent (or standalone turn)
     steering_directive: SteeringDirective | None = None
+
+    _FIELDS: ClassVar[tuple[str, ...]] = (
+        "intent_type",
+        "canonical_instruction",
+        "task_type",
+        "target",
+        "knowledge_update",
+        "reference",
+        "status_query",
+        "claim_reference",
+        "control",
+        "target_selector",
+        "grounding_query_plan",
+        "primitive_definition",
+        "capability_status",
+        "required_capabilities",
+        "clear_memory",
+        "confidence",
+        "reason",
+        "concept_name",
+        "concept_utterance",
+        "concept_steps",
+        "utterance_steps",
+        "motor_steps",
+        "mission_steps",
+        "selection_objective",
+        "steering_directive",
+    )
 
     _KNOWLEDGE_TYPE_MAP: ClassVar[dict[str, str]] = {
         "status_query": "claim",
@@ -1756,9 +2838,7 @@ class OperatorIntent:
         "primitive_definition": "provenance",
         "knowledge_update": "provenance",
         "task_instruction": "action",
-        "motor_command": "action",
         "motor_sequence": "action",
-        "conditional_sense_motor": "action",
         "mission_contract": "action",
         "metric_query": "claim",
         "steering_directive": "action",
@@ -1809,6 +2889,12 @@ class OperatorIntent:
         object_types: tuple[str, ...] | list[str] | None = None,
     ) -> OperatorIntent:
         mapping = _ensure_mapping(data, "OperatorIntent")
+        _check_keys(
+            mapping,
+            ("intent_type",),
+            "OperatorIntent",
+            optional=tuple(field for field in cls._FIELDS if field != "intent_type"),
+        )
         intent_type = _ensure_str(mapping.get("intent_type"), "OperatorIntent.intent_type")
         if intent_type not in OPERATOR_INTENT_TYPES:
             raise SchemaValidationError(
@@ -1914,17 +3000,6 @@ class OperatorIntent:
                 )
             ]
 
-        action_name = _ensure_optional_str(
-            mapping.get("action_name"), "OperatorIntent.action_name"
-        )
-        raw_repeat = mapping.get("repeat_count")
-        repeat_count: int | None = None
-        if raw_repeat is not None:
-            try:
-                repeat_count = int(raw_repeat)
-            except (TypeError, ValueError):
-                repeat_count = None
-
         raw_required = mapping.get("required_capabilities")
         if raw_required is None:
             required_capabilities: list[str] = []
@@ -1948,7 +3023,6 @@ class OperatorIntent:
         steering_directive = SteeringDirective.from_dict(
             mapping.get("steering_directive")
         )
-
         intent = cls(
             intent_type=intent_type,
             canonical_instruction=canonical_instruction,
@@ -1975,8 +3049,6 @@ class OperatorIntent:
             concept_steps=concept_steps,
             utterance_steps=utterance_steps,
             motor_steps=motor_steps,
-            action_name=action_name,
-            repeat_count=repeat_count,
             mission_steps=mission_steps,
             selection_objective=selection_objective,
             steering_directive=steering_directive,
@@ -2061,34 +3133,6 @@ class OperatorIntent:
                 raise SchemaValidationError(
                     "motor_sequence requires at least 1 typed motor_step"
                 )
-        elif self.intent_type == "motor_command":
-            if not self.action_name:
-                raise SchemaValidationError("motor_command requires action_name")
-            if self.repeat_count is not None and self.repeat_count < 1:
-                raise SchemaValidationError("motor_command repeat_count must be >= 1")
-        elif self.intent_type == "conditional_sense_motor":
-            if self.capability_status == "needs_clarification":
-                return
-            has_target = (
-                isinstance(self.target, dict)
-                and self.target.get("color") is not None
-                and self.target.get("object_type") is not None
-            )
-            if not has_target:
-                raise SchemaValidationError(
-                    "conditional_sense_motor requires a color and object_type target"
-                )
-            if not self.action_name:
-                raise SchemaValidationError(
-                    "conditional_sense_motor requires action_name"
-                )
-            if (
-                self.steering_directive is None
-                or self.steering_directive.stopping_rule != "first_match"
-            ):
-                raise SchemaValidationError(
-                    "conditional_sense_motor requires stopping_rule=first_match"
-                )
         elif self.intent_type == "mission_contract":
             if not self.mission_steps or len(self.mission_steps) < 2:
                 raise SchemaValidationError(
@@ -2105,6 +3149,7 @@ class OperatorIntent:
 class ProcedureRecipe:
     task_type: str
     steps: list[str]
+    retained_claims: list[str] = field(default_factory=list)
     source: str = "compiler"
     compiler_backend: str = "compiler"
     validated: bool = False
@@ -2116,6 +3161,10 @@ class ProcedureRecipe:
         return cls(
             task_type=_ensure_str(mapping.get("task_type"), "ProcedureRecipe.task_type"),
             steps=_ensure_str_list(mapping.get("steps"), "ProcedureRecipe.steps"),
+            retained_claims=_ensure_str_list(
+                mapping.get("retained_claims", []),
+                "ProcedureRecipe.retained_claims",
+            ),
             source=_ensure_str(mapping.get("source", "compiler"), "ProcedureRecipe.source"),
             compiler_backend=_ensure_str(
                 mapping.get("compiler_backend", "compiler"),
@@ -2895,6 +3944,7 @@ class ExecutionContract:
     skill: str
     params: dict[str, Any] = field(default_factory=dict)
     stop_conditions: list[str] = field(default_factory=list)
+    termination_policy: MissionTerminationPolicy | None = None
     source: str = "cortex"
 
 
@@ -2942,12 +3992,115 @@ class SkillPlanTemplate:
 MotorCommandTemplate = SkillPlanTemplate  # L1 motor command template — hierarchy alias
 
 
+@dataclass(frozen=True)
+class ActionPreflight:
+    action_name: str
+    allowed: bool
+    reason: str | None = None
+    detail: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.action_name:
+            raise SchemaValidationError("ActionPreflight requires action_name")
+        if self.reason is not None and self.reason not in ACTION_OUTCOME_KINDS:
+            raise SchemaValidationError(
+                "ActionPreflight.reason must be a normalized action outcome kind"
+            )
+        if self.allowed and self.reason is not None:
+            raise SchemaValidationError("Allowed ActionPreflight cannot carry a failure reason")
+        if not self.allowed and self.reason is None:
+            raise SchemaValidationError("Rejected ActionPreflight requires a reason")
+
+
+@dataclass(frozen=True)
+class ActionOutcome:
+    action_name: str
+    kind: str
+    effect: str = "none"
+    preflight: bool = False
+    detail: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.action_name:
+            raise SchemaValidationError("ActionOutcome requires action_name")
+        if self.kind not in ACTION_OUTCOME_KINDS:
+            raise SchemaValidationError(
+                "ActionOutcome.kind must be one of: " + ", ".join(ACTION_OUTCOME_KINDS)
+            )
+        if self.effect not in ACTION_EFFECTS:
+            raise SchemaValidationError(
+                "ActionOutcome.effect must be one of: " + ", ".join(ACTION_EFFECTS)
+            )
+
+
+@dataclass(frozen=True)
+class MissionOutcome:
+    status: str
+    reason: str
+    condition: str | None = None
+    action_outcome: ActionOutcome | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in MISSION_OUTCOME_STATUSES:
+            raise SchemaValidationError(
+                "MissionOutcome.status must be one of: "
+                + ", ".join(MISSION_OUTCOME_STATUSES)
+            )
+        if self.reason not in MISSION_TERMINAL_REASONS:
+            raise SchemaValidationError(
+                "MissionOutcome.reason must be one of: "
+                + ", ".join(MISSION_TERMINAL_REASONS)
+            )
+
+
+@dataclass(frozen=True)
+class EvidenceAcquisitionPlan:
+    """A bounded substrate proposal for reducing a named evidence gap."""
+
+    claim: str
+    actions: tuple[MotorStep, ...]
+    max_attempts: int
+    reason: str
+    source: str = "substrate"
+
+    def __post_init__(self) -> None:
+        if not self.claim:
+            raise SchemaValidationError("EvidenceAcquisitionPlan requires claim")
+        if not self.actions:
+            raise SchemaValidationError("EvidenceAcquisitionPlan requires actions")
+        for index, step in enumerate(self.actions):
+            if not isinstance(step, MotorStep):
+                raise SchemaValidationError(
+                    f"EvidenceAcquisitionPlan.actions[{index}] must be MotorStep"
+                )
+            if step.action not in DIRECT_ACTION_SKILLS or step.action == "done":
+                raise SchemaValidationError(
+                    "EvidenceAcquisitionPlan actions must be non-terminal direct actions"
+                )
+            if isinstance(step.count, bool) or not isinstance(step.count, int) or step.count < 1:
+                raise SchemaValidationError(
+                    "EvidenceAcquisitionPlan action counts must be integers >= 1"
+                )
+        if (
+            isinstance(self.max_attempts, bool)
+            or not isinstance(self.max_attempts, int)
+            or not 1 <= self.max_attempts <= 32
+        ):
+            raise SchemaValidationError(
+                "EvidenceAcquisitionPlan.max_attempts must be an integer from 1 to 32"
+            )
+        if not self.reason:
+            raise SchemaValidationError("EvidenceAcquisitionPlan requires reason")
+
+
 @dataclass
 class ExecutionReport:
     status: str
     progress: dict[str, Any] = field(default_factory=dict)
     reason: str | None = None
     source: str = "spine"
+    action_outcome: ActionOutcome | None = None
+    evidence_plan: EvidenceAcquisitionPlan | None = None
 
 
 @dataclass
@@ -2969,12 +4122,14 @@ class MissionContract:
     description: str
     task_sequence: list[str]          # ordered raw task utterances; one for a conditional mission
     success_condition: str = "all_complete"
+    termination_policy: MissionTerminationPolicy | None = None
     abort_on_failure: bool = True
     risk_tier: str = "low"
     cadence: str | None = None
     procedure: ProcedureRecipe | None = None
     params: dict[str, Any] = field(default_factory=dict)
     required_capabilities: list[str] = field(default_factory=list)
+    control_flow: MissionPlanRequest | None = None
 
     def __post_init__(self) -> None:
         if not self.mission_id:
@@ -2985,6 +4140,18 @@ class MissionContract:
             raise SchemaValidationError("MissionContract procedure requires at least one step")
         if self.procedure is not None and not self.procedure.validated:
             raise SchemaValidationError("MissionContract procedure must be validated")
+        if (
+            self.procedure is not None
+            and self.procedure.task_type == "act_until_evidence"
+            and self.termination_policy is None
+        ):
+            raise SchemaValidationError(
+                "Conditional MissionContract requires termination_policy"
+            )
+        if self.control_flow is not None and self.procedure is not None:
+            raise SchemaValidationError(
+                "Control-flow MissionContract must not also carry a linear procedure"
+            )
 
 
 @dataclass
@@ -3359,6 +4526,10 @@ def procedure_recipe_json_schema(primitive_names: list[str], task_types: list[st
                 "type": "array",
                 "items": {"type": "string", "enum": primitive_names},
             },
+            "retained_claims": {
+                "type": "array",
+                "items": {"type": "string"},
+            },
             "source": {"type": "string"},
             "compiler_backend": {"type": "string"},
             "validated": {"type": "boolean"},
@@ -3367,6 +4538,7 @@ def procedure_recipe_json_schema(primitive_names: list[str], task_types: list[st
         "required": [
             "task_type",
             "steps",
+            "retained_claims",
             "source",
             "compiler_backend",
             "validated",
@@ -3462,6 +4634,300 @@ def memory_updates_json_schema() -> dict[str, Any]:
             }
         },
         "required": ["updates"],
+        "additionalProperties": False,
+    }
+
+
+def mission_contract_request_json_schema(
+    *,
+    object_types: tuple[str, ...] | list[str] | None = None,
+) -> dict[str, Any]:
+    """Strict, intentionally small schema for compiler-selected missions."""
+    schema_object_types = list(
+        object_types if object_types is not None else get_registered_object_types()
+    )
+    return {
+        "type": "object",
+        "properties": {
+            "mission_kind": {
+                "type": "string",
+                "enum": ["act_until_evidence"],
+            },
+            "action_name": {
+                "type": "string",
+                "enum": sorted(DIRECT_ACTION_SKILLS - {"done"}),
+            },
+            "target": {
+                "type": ["object", "null"],
+                "properties": {
+                    "color": {
+                        "type": ["string", "null"],
+                        "enum": [*OPERATOR_COLORS, None],
+                    },
+                    "object_type": {
+                        "type": ["string", "null"],
+                        "enum": [*schema_object_types, None],
+                    },
+                },
+                "required": ["color", "object_type"],
+                "additionalProperties": False,
+            },
+            "success_conditions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "claim": {
+                            "type": "string",
+                            "enum": list(MISSION_SUCCESS_CLAIMS),
+                        },
+                        "equals": {
+                            "type": ["boolean", "string", "integer", "number", "null"]
+                        },
+                    },
+                    "required": ["claim", "equals"],
+                    "additionalProperties": False,
+                },
+            },
+            "success_action_outcomes": {
+                "type": "array",
+                "items": {
+                    "type": "string",
+                    "enum": [
+                        outcome for outcome in ACTION_OUTCOME_KINDS if outcome != "executed"
+                    ],
+                },
+            },
+            "limits": {
+                "type": "object",
+                "properties": {
+                    "max_steps": {"type": ["integer", "null"], "minimum": 1},
+                    "max_runtime_seconds": {
+                        "type": ["number", "null"],
+                        "exclusiveMinimum": 0,
+                    },
+                },
+                "required": ["max_steps", "max_runtime_seconds"],
+                "additionalProperties": False,
+            },
+            "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+            "reason": {"type": "string"},
+        },
+        "required": [
+            "mission_kind",
+            "action_name",
+            "target",
+            "success_conditions",
+            "success_action_outcomes",
+            "limits",
+            "confidence",
+            "reason",
+        ],
+        "additionalProperties": False,
+    }
+
+
+def mission_plan_request_json_schema(
+    *,
+    object_types: tuple[str, ...] | list[str] | None = None,
+) -> dict[str, Any]:
+    """Closed compiler schema for a bounded control-flow MissionPlanRequest."""
+    schema_object_types = list(
+        object_types if object_types is not None else get_registered_object_types()
+    )
+    object_type_schema = {
+        "type": "string",
+        "enum": schema_object_types,
+    }
+    act_schema = {
+        "type": ["object", "null"],
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": sorted(DIRECT_ACTION_SKILLS - {"done"}),
+            },
+            "count": {"type": "integer", "minimum": 1},
+        },
+        "required": ["action", "count"],
+        "additionalProperties": False,
+    }
+    observe_schema = {
+        "type": ["object", "null"],
+        "properties": {
+            "query": {"type": "string", "enum": list(MISSION_PLAN_OBSERVATIONS)},
+            "object_type": {
+                "type": ["string", "null"],
+                "enum": [*schema_object_types, None],
+            },
+            "bind": {"type": "string", "minLength": 1},
+        },
+        "required": ["query", "object_type", "bind"],
+        "additionalProperties": False,
+    }
+    report_schema = {
+        "type": ["object", "null"],
+        "properties": {
+            "source": {
+                "type": "string",
+                "enum": list(MISSION_PLAN_REPORT_SOURCES),
+                "description": (
+                    "Use scene for a fresh station scene summary; use binding only to "
+                    "report a named prior observation binding."
+                ),
+            },
+            "binding": {
+                "type": ["string", "null"],
+                "description": (
+                    "Must be null when source=scene; must name a produced binding when "
+                    "source=binding."
+                ),
+            },
+        },
+        "required": ["source", "binding"],
+        "additionalProperties": False,
+    }
+    branch_schema = {
+        "type": ["object", "null"],
+        "properties": {
+            "predicate": {
+                "type": "object",
+                "properties": {
+                    "operator": {
+                        "type": "string",
+                        "enum": list(MISSION_PLAN_PREDICATES),
+                    },
+                    "binding": {"type": "string", "minLength": 1},
+                    "value": {"type": "integer", "minimum": 0},
+                },
+                "required": ["operator", "binding", "value"],
+                "additionalProperties": False,
+            }
+        },
+        "required": ["predicate"],
+        "additionalProperties": False,
+    }
+    select_schema = {
+        "type": ["object", "null"],
+        "properties": {
+            "source_binding": {"type": "string", "minLength": 1},
+            "target_binding": {"type": "string", "minLength": 1},
+            "object_type": object_type_schema,
+            "relation": {"type": "string", "enum": ["closest"]},
+            "distance_metric": {
+                "type": "string",
+                "enum": list(OPERATOR_DISTANCE_METRICS),
+            },
+            "distance_reference": {
+                "type": "string",
+                "enum": list(OPERATOR_DISTANCE_REFERENCES),
+            },
+        },
+        "required": [
+            "source_binding",
+            "target_binding",
+            "object_type",
+            "relation",
+            "distance_metric",
+            "distance_reference",
+        ],
+        "additionalProperties": False,
+    }
+    nested_contract_schema = mission_contract_request_json_schema(
+        object_types=schema_object_types
+    )
+    mission_schema = {
+        "type": ["object", "null"],
+        "description": (
+            "A bounded action-until-evidence child contract inside a larger plan. "
+            "Use this, not act(count=1), for repeated UNTIL/TILL behavior."
+        ),
+        "properties": {
+            "contract": nested_contract_schema,
+            "target_binding": {"type": ["string", "null"], "minLength": 1},
+        },
+        "required": ["contract", "target_binding"],
+        "additionalProperties": False,
+    }
+    invoke_schema = {
+        "type": ["object", "null"],
+        "properties": {
+            "task_type": {"type": "string", "enum": list(OPERATOR_TASK_TYPES)},
+            "object_type": object_type_schema,
+            "target_binding": {"type": "string", "minLength": 1},
+        },
+        "required": ["task_type", "object_type", "target_binding"],
+        "additionalProperties": False,
+    }
+    node_fields = [
+        "node_id",
+        "kind",
+        "act",
+        "observe",
+        "report",
+        "branch",
+        "select",
+        "mission",
+        "invoke",
+        "next_node",
+        "when_true",
+        "when_false",
+    ]
+    return {
+        "type": "object",
+        "properties": {
+            "mission_kind": {"type": "string", "enum": ["control_flow"]},
+            "entry_node": {"type": "string", "minLength": 1},
+            "nodes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "node_id": {"type": "string", "minLength": 1},
+                        "kind": {
+                            "type": "string",
+                            "enum": list(MISSION_PLAN_NODE_KINDS),
+                        },
+                        "act": act_schema,
+                        "observe": observe_schema,
+                        "report": report_schema,
+                        "branch": branch_schema,
+                        "select": select_schema,
+                        "mission": mission_schema,
+                        "invoke": invoke_schema,
+                        "next_node": {"type": ["string", "null"]},
+                        "when_true": {"type": ["string", "null"]},
+                        "when_false": {"type": ["string", "null"]},
+                    },
+                    "required": node_fields,
+                    "additionalProperties": False,
+                },
+            },
+            "limits": {
+                "type": "object",
+                "properties": {
+                    "max_nodes": {"type": "integer", "minimum": 1, "maximum": 64},
+                    "max_steps": {"type": "integer", "minimum": 1},
+                    "max_runtime_seconds": {
+                        "type": ["number", "null"],
+                        "exclusiveMinimum": 0,
+                    },
+                },
+                "required": ["max_nodes", "max_steps", "max_runtime_seconds"],
+                "additionalProperties": False,
+            },
+            "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+            "reason": {"type": "string"},
+        },
+        "required": [
+            "mission_kind",
+            "entry_node",
+            "nodes",
+            "limits",
+            "confidence",
+            "reason",
+        ],
         "additionalProperties": False,
     }
 
@@ -3787,23 +5253,6 @@ def operator_intent_json_schema(
                     "Free-text motor steps are invalid. Null for all other intents."
                 ),
             },
-            "action_name": {
-                "type": ["string", "null"],
-                "description": (
-                    "For motor_command or conditional_sense_motor: the low-level action "
-                    "primitive key to authorize "
-                    "(e.g. 'move_forward', 'turn_right', 'turn_left'). "
-                    "Null for all other intents."
-                ),
-            },
-            "repeat_count": {
-                "type": ["integer", "null"],
-                "minimum": 1,
-                "description": (
-                    "For motor_command: how many times to execute the action. "
-                    "Defaults to 1 if omitted. Null for all other intents."
-                ),
-            },
             "mission_steps": {
                 "type": ["array", "null"],
                 "items": {"type": "string"},
@@ -3869,8 +5318,6 @@ def operator_intent_json_schema(
             "concept_steps",
             "utterance_steps",
             "motor_steps",
-            "action_name",
-            "repeat_count",
             "mission_steps",
             "steering_directive",
         ],

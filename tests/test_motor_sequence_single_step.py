@@ -40,8 +40,6 @@ def _motor_sequence_intent(steps):
         "concept_steps": None,
         "utterance_steps": None,
         "motor_steps": steps,
-        "action_name": None,
-        "repeat_count": None,
         "mission_steps": None,
         "selection_objective": None,
         "steering_directive": None,

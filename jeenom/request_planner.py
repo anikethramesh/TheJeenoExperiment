@@ -7,6 +7,8 @@ from .planning_semantics import PlanningSemantics, default_planning_semantics
 from .schemas import (
     EnvironmentAssumption,
     EnvironmentIdentity,
+    MissionContractRequest,
+    MissionPlanRequest,
     OperatorIntent,
     RequestPlan,
     RequestPlanStep,
@@ -44,9 +46,9 @@ def _fold_steering(steps: list[RequestPlanStep], directive: Any) -> None:
 
 
 def _objective_type(intent: OperatorIntent) -> str:
-    if intent.intent_type in {"task_instruction", "conditional_sense_motor"}:
+    if intent.intent_type == "task_instruction":
         return "task"
-    if intent.intent_type == "motor_command":
+    if intent.intent_type == "motor_sequence":
         return "motor_control"
     if intent.intent_type == "knowledge_update":
         return "knowledge_update"
@@ -66,9 +68,9 @@ def _expected_response(intent: OperatorIntent) -> str:
         return "propose_synthesis"
     if intent.intent_type == "primitive_definition":
         return "propose_definition"
-    if intent.intent_type in {"task_instruction", "conditional_sense_motor"}:
+    if intent.intent_type == "task_instruction":
         return "execute_task"
-    if intent.intent_type == "motor_command":
+    if intent.intent_type == "motor_sequence":
         return "execute_motor"
     if intent.intent_type == "knowledge_update":
         return "update_memory"
@@ -236,14 +238,15 @@ def build_request_plan(
     steering_payload = steering_directive.as_dict() if steering_directive is not None else None
 
     if objective_type == "motor_control":
+        first_step = intent.motor_steps[0] if intent.motor_steps else None
         steps.append(
             RequestPlanStep(
                 step_id="execute_raw_motor",
                 layer="action",
                 operation="execute",
                 inputs={
-                    "action_name": intent.action_name,
-                    "repeat_count": intent.repeat_count or 1,
+                    "action_name": first_step.action if first_step is not None else None,
+                    "repeat_count": first_step.count if first_step is not None else 1,
                 },
                 outputs=["motor_result"],
                 constraints={"raw_motor": True},
@@ -258,76 +261,6 @@ def build_request_plan(
             steps=steps,
             preservation_signals=semantics.preservation_signals(utterance),
             expected_response=expected_response,
-            steering=steering_payload,
-        )
-
-    if intent.intent_type == "conditional_sense_motor":
-        target = dict(intent.target or {})
-        action_name = str(intent.action_name or "")
-        steps.extend(
-            [
-                RequestPlanStep(
-                    step_id="sense_stop_condition",
-                    layer="sensing",
-                    operation="execute",
-                    required_handle="sensing.find_object_by_color_type",
-                    inputs={"target": target},
-                    outputs=["target_visible", "target_location", "target_object"],
-                    constraints={
-                        "fresh_evidence_required": True,
-                        "evidence_scope": "visible_only",
-                    },
-                    environment_assumption_ids=environment_assumption_ids,
-                ),
-                RequestPlanStep(
-                    step_id="execute_conditional_action",
-                    layer="action",
-                    operation="execute",
-                    required_handle=f"action.{action_name}",
-                    inputs={"action_name": action_name},
-                    outputs=["execution_report"],
-                    depends_on=["sense_stop_condition"],
-                    constraints={
-                        "stop_claim": "target_visible",
-                        "stop_value": True,
-                    },
-                    environment_assumption_ids=environment_assumption_ids,
-                ),
-                RequestPlanStep(
-                    step_id="execute_conditional_mission",
-                    layer="task",
-                    operation="execute",
-                    required_handle="task.act_until_evidence",
-                    inputs={
-                        "target": target,
-                        "action_name": action_name,
-                        "stop_claim": "target_visible",
-                        "stop_value": True,
-                    },
-                    outputs=["task_result"],
-                    depends_on=[
-                        "sense_stop_condition",
-                        "execute_conditional_action",
-                    ],
-                    memory_writes=[
-                        "episodic.last_request_plan",
-                        "episodic.last_task",
-                        "episodic.last_result",
-                    ],
-                    environment_assumption_ids=environment_assumption_ids,
-                ),
-            ]
-        )
-        _fold_steering(steps, steering_directive)
-        return RequestPlan(
-            request_id=request_id,
-            original_utterance=utterance,
-            objective_type=objective_type,
-            objective_summary=intent.reason or "Conditional evidence mission.",
-            steps=steps,
-            preservation_signals=semantics.preservation_signals(utterance),
-            expected_response=expected_response,
-            environment_assumptions=environment_assumptions,
             steering=steering_payload,
         )
 
@@ -641,4 +574,259 @@ def build_request_plan(
         expected_response=expected_response,
         environment_assumptions=environment_assumptions,
         steering=steering_payload,
+    )
+
+
+def build_mission_request_plan(
+    utterance: str,
+    request: MissionContractRequest,
+    *,
+    environment_identity: EnvironmentIdentity | None = None,
+    planning_semantics: PlanningSemantics | None = None,
+) -> RequestPlan:
+    """Plan a narrow MissionContractRequest without an OperatorIntent intermediary."""
+    semantics = planning_semantics or default_planning_semantics()
+    assumptions = build_environment_assumptions(environment_identity)
+    assumption_ids = _assumption_ids_for_environment(assumptions)
+    policy = request.termination_policy
+    policy_payload = policy.as_dict()
+    target = dict(request.target or {})
+    steps: list[RequestPlanStep] = []
+    action_dependencies: list[str] = []
+
+    if request.success_conditions:
+        claim_outputs = [condition.claim for condition in request.success_conditions]
+        steps.append(
+            RequestPlanStep(
+                step_id="sense_stop_condition",
+                layer="sensing",
+                operation="execute",
+                required_handle="sensing.find_object_by_color_type",
+                inputs={"target": target},
+                outputs=list(dict.fromkeys([*claim_outputs, "target_location", "target_object"])),
+                constraints={
+                    "fresh_evidence_required": True,
+                    "evidence_scope": "visible_only",
+                },
+                environment_assumption_ids=assumption_ids,
+            )
+        )
+        action_dependencies.append("sense_stop_condition")
+
+    steps.append(
+        RequestPlanStep(
+            step_id="execute_conditional_action",
+            layer="action",
+            operation="execute",
+            required_handle=f"action.{request.action_name}",
+            inputs={"action_name": request.action_name},
+            outputs=["execution_report"],
+            depends_on=list(action_dependencies),
+            constraints={"termination_policy": policy_payload},
+            environment_assumption_ids=assumption_ids,
+        )
+    )
+    steps.append(
+        RequestPlanStep(
+            step_id="execute_conditional_mission",
+            layer="task",
+            operation="execute",
+            required_handle="task.act_until_evidence",
+            inputs={
+                "target": target,
+                "action_name": request.action_name,
+                "termination_policy": policy_payload,
+            },
+            outputs=["task_result"],
+            depends_on=[*action_dependencies, "execute_conditional_action"],
+            memory_writes=[
+                "episodic.last_request_plan",
+                "episodic.last_task",
+                "episodic.last_result",
+            ],
+            environment_assumption_ids=assumption_ids,
+        )
+    )
+    return RequestPlan(
+        request_id=f"request:{abs(hash((utterance, request.mission_kind))) % 1_000_000}",
+        original_utterance=utterance,
+        objective_type="task",
+        objective_summary=request.reason or "Conditional evidence mission.",
+        steps=steps,
+        preservation_signals=semantics.preservation_signals(utterance),
+        expected_response="execute_task",
+        environment_assumptions=assumptions,
+    )
+
+
+def build_control_flow_request_plan(
+    utterance: str,
+    request: MissionPlanRequest,
+    *,
+    environment_identity: EnvironmentIdentity | None = None,
+    planning_semantics: PlanningSemantics | None = None,
+) -> RequestPlan:
+    """Project a typed control-flow mission onto the readiness/authority surface."""
+    semantics = planning_semantics or default_planning_semantics()
+    assumptions = build_environment_assumptions(environment_identity)
+    assumption_ids = _assumption_ids_for_environment(assumptions)
+    incoming: dict[str, list[str]] = {node.node_id: [] for node in request.nodes}
+    for node in request.nodes:
+        for destination in (node.next_node, node.when_true, node.when_false):
+            if destination is not None:
+                incoming[destination].append(node.node_id)
+
+    steps: list[RequestPlanStep] = []
+    for node in request.nodes:
+        if node.mission is not None:
+            nested = node.mission.contract
+            target = dict(nested.target or {})
+            policy_payload = nested.termination_policy.as_dict()
+            dependencies = list(incoming[node.node_id])
+            sense_step_id = f"{node.node_id}.sense"
+            if nested.success_conditions:
+                steps.append(
+                    RequestPlanStep(
+                        step_id=sense_step_id,
+                        layer="sensing",
+                        operation="execute",
+                        required_handle="sensing.find_object_by_color_type",
+                        inputs={"target": target},
+                        outputs=[
+                            *list(
+                                dict.fromkeys(
+                                    condition.claim
+                                    for condition in nested.success_conditions
+                                )
+                            ),
+                            "target_location",
+                            "target_object",
+                        ],
+                        depends_on=dependencies,
+                        constraints={
+                            "fresh_evidence_required": True,
+                            "evidence_scope": "visible_only",
+                        },
+                        environment_assumption_ids=assumption_ids,
+                    )
+                )
+                dependencies = [sense_step_id]
+            action_step_id = f"{node.node_id}.action"
+            steps.append(
+                RequestPlanStep(
+                    step_id=action_step_id,
+                    layer="action",
+                    operation="execute",
+                    required_handle=f"action.{nested.action_name}",
+                    inputs={"action_name": nested.action_name},
+                    outputs=["execution_report"],
+                    depends_on=dependencies,
+                    constraints={"termination_policy": policy_payload},
+                    environment_assumption_ids=assumption_ids,
+                )
+            )
+            steps.append(
+                RequestPlanStep(
+                    step_id=node.node_id,
+                    layer="task",
+                    operation="execute",
+                    required_handle="task.act_until_evidence",
+                    inputs={
+                        "node_kind": node.kind,
+                        "target": target,
+                        "action_name": nested.action_name,
+                        "termination_policy": policy_payload,
+                        "target_binding": node.mission.target_binding,
+                    },
+                    outputs=(
+                        [f"binding.{node.mission.target_binding}"]
+                        if node.mission.target_binding is not None
+                        else ["task_result"]
+                    ),
+                    depends_on=[*dependencies, action_step_id],
+                    constraints={
+                        "control_flow": {
+                            "next_node": node.next_node,
+                            "when_true": node.when_true,
+                            "when_false": node.when_false,
+                        }
+                    },
+                    environment_assumption_ids=assumption_ids,
+                )
+            )
+            continue
+
+        layer = "control"
+        operation = "execute"
+        required_handle = None
+        inputs: dict[str, Any] = {"node_kind": node.kind}
+        outputs: list[str] = []
+        if node.act is not None:
+            layer = "action"
+            required_handle = f"action.{node.act.action}"
+            inputs.update(node.act.as_dict())
+            outputs = ["execution_report"]
+        elif node.observe is not None:
+            layer = "sensing"
+            required_handle = "sensing.parse_grid_objects"
+            inputs.update(node.observe.as_dict())
+            outputs = [f"binding.{node.observe.bind}"]
+        elif node.report is not None:
+            layer = "answer"
+            operation = "answer"
+            inputs.update(node.report.as_dict())
+            outputs = ["operator_report"]
+        elif node.branch is not None:
+            layer = "claims"
+            operation = "read"
+            inputs.update(node.branch.as_dict())
+            outputs = ["branch_decision"]
+        elif node.select is not None:
+            layer = "grounding"
+            operation = "select"
+            selector = node.select
+            required_handle = semantics.capability_handle(
+                "closest",
+                metric=selector.distance_metric,
+                reference=selector.distance_reference,
+                object_type=selector.object_type,
+            )
+            inputs.update(selector.as_dict())
+            outputs = [f"binding.{selector.target_binding}"]
+        elif node.invoke is not None:
+            layer = "task"
+            invoke = node.invoke
+            required_handle = semantics.task_handle(invoke.task_type, invoke.object_type)
+            inputs.update(invoke.as_dict())
+            outputs = ["task_result"]
+
+        steps.append(
+            RequestPlanStep(
+                step_id=node.node_id,
+                layer=layer,
+                operation=operation,
+                required_handle=required_handle,
+                inputs=inputs,
+                outputs=outputs,
+                depends_on=list(incoming[node.node_id]),
+                constraints={
+                    "control_flow": {
+                        "next_node": node.next_node,
+                        "when_true": node.when_true,
+                        "when_false": node.when_false,
+                    }
+                },
+                environment_assumption_ids=assumption_ids,
+            )
+        )
+
+    return RequestPlan(
+        request_id=f"request:{abs(hash((utterance, request.entry_node))) % 1_000_000}",
+        original_utterance=utterance,
+        objective_type="control",
+        objective_summary=request.reason or "Typed control-flow mission.",
+        steps=steps,
+        preservation_signals=semantics.preservation_signals(utterance),
+        expected_response="execute_task",
+        environment_assumptions=assumptions,
     )

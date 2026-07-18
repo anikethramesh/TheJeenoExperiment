@@ -60,8 +60,6 @@ def _base_operator_intent(**overrides: Any) -> dict[str, Any]:
         "concept_steps": None,
         "utterance_steps": None,
         "motor_steps": None,
-        "action_name": None,
-        "repeat_count": None,
         "mission_steps": None,
         "selection_objective": None,
         "steering_directive": None,
@@ -154,7 +152,11 @@ def _snapshot(session: OperatorStationSession, command: ApprovedCommand, respons
         "intent_type": (
             session.last_operator_intent.intent_type
             if session.last_operator_intent is not None
-            else None
+            else (
+                "mission_contract_request"
+                if command.kind == "conditional_mission_execute"
+                else None
+            )
         ),
         "plan_type": (
             session.last_request_plan.objective_type
@@ -262,18 +264,17 @@ def _case_metrics(case: MatrixCase, llm: dict[str, Any], smoke: dict[str, Any]) 
 def main() -> int:
     cases = [
         MatrixCase(
-            name="motor_command",
+            name="atomic_motor_sequence",
             utterance="go straight for 3 steps",
             llm_payloads={
                 "go straight for 3 steps": _base_operator_intent(
-                    intent_type="motor_command",
-                    action_name="move_forward",
-                    repeat_count="3",
-                    reason="LLM parsed direct motor command with string count.",
+                    intent_type="motor_sequence",
+                    motor_steps=[{"action": "move_forward", "count": 3}],
+                    reason="LLM emitted one canonical typed motor step.",
                 )
             },
-            expected_primary_intent="motor_command",
-            expected_command_kind="motor_execute",
+            expected_primary_intent="motor_sequence",
+            expected_command_kind="motor_sequence_execute",
             response_contains="MOTOR COMPLETE",
             compare_pose=True,
         ),
@@ -356,42 +357,42 @@ def main() -> int:
             utterance="if the cell ahead is empty, go forward once",
             llm_payloads={
                 "if the cell ahead is empty, go forward once": _base_operator_intent(
-                    intent_type="conditional_sense_motor",
+                    intent_type="ambiguous",
                     capability_status="needs_clarification",
-                    reason="Conditional motor command requires Sense evidence before actuation.",
+                    reason=(
+                        "Conditional motor command requires an explicit typed success "
+                        "condition before Spine actuation."
+                    ),
                 )
             },
-            expected_primary_intent="conditional_sense_motor",
+            expected_primary_intent="ambiguous",
             expected_command_kind="clarification",
-            response_contains="Conditional motor command requires Sense evidence",
-            compare_graph_status=False,
+            response_contains="Conditional motor command requires an explicit typed success",
         ),
         MatrixCase(
             name="conditional_until_visible_mission",
             utterance="go straight until you see a blue door",
             llm_payloads={
-                "go straight until you see a blue door": _base_operator_intent(
-                    intent_type="conditional_sense_motor",
-                    target={"color": "blue", "object_type": "door"},
-                    action_name="move_forward",
-                    required_capabilities=[
-                        "sensing.find_object_by_color_type",
-                        "action.move_forward",
-                        "task.act_until_evidence",
-                    ],
-                    steering_directive={
-                        "budget": {
+                "go straight until you see a blue door": {
+                    "__jeenom_tool_name__": "submit_mission_contract",
+                    "__jeenom_tool_arguments__": {
+                        "mission_kind": "act_until_evidence",
+                        "target": {"color": "blue", "object_type": "door"},
+                        "action_name": "move_forward",
+                        "success_conditions": [
+                            {"claim": "target_visible", "equals": True}
+                        ],
+                        "success_action_outcomes": [],
+                        "limits": {
                             "max_steps": 32,
-                            "max_clarifications": None,
+                            "max_runtime_seconds": None,
                         },
-                        "scope": "visible_only",
-                        "risk": "operator_authorized",
-                        "stopping_rule": "first_match",
+                        "confidence": 1.0,
+                        "reason": "LLM preserved the until-visible stop condition.",
                     },
-                    reason="LLM preserved the until-visible stop condition.",
-                )
+                }
             },
-            expected_primary_intent="conditional_sense_motor",
+            expected_primary_intent="mission_contract_request",
             expected_command_kind="conditional_mission_execute",
             response_contains="RUN",
             compare_pose=True,
@@ -458,7 +459,6 @@ def main() -> int:
         for intent in {
             "primitive_definition",
             "concept_forget",
-            "conditional_sense_motor",
             "metric_query",
             "steering_directive",
         }

@@ -8,8 +8,8 @@ ages via the Step 2 decay machine instead of being blanket-refreshed from the
 ``known_target_location`` memory fallback.
 
 The proof is Step 1's decision contract, now exercised through the real Sense
-projection: an out-of-view (unverifiable) target is still navigated to; a decayed
-(unknown) target is treated as absent and we turn to re-acquire.
+projection: the observation may decay to unknown, while a separately declared
+mission belief retains the opaque target state needed by execution.
 
 No occupancy yet (Gate B). The belief persists-with-decay — it is not unioned.
 """
@@ -75,7 +75,8 @@ def _sense_plan() -> list[PrimitiveCall]:
 
 def _seat_on_navigate(cortex: Cortex) -> None:
     cortex.procedure = SimpleNamespace(
-        steps=["locate_object", "navigate_to_object", "verify_adjacent", "done"]
+        steps=["locate_object", "navigate_to_object", "verify_adjacent", "done"],
+        retained_claims=["target_location"],
     )
     cortex.execution_state["step_index"] = 1
     cortex.resolved_task_params = {"color": "yellow", "object_type": "door"}
@@ -120,7 +121,7 @@ def test_target_leaving_view_ages_to_unverifiable_but_still_navigates():
     assert contract.skill == "navigate_to_object"
 
 
-def test_target_decays_to_unknown_and_we_turn_to_reacquire():
+def test_decayed_observation_does_not_erase_the_mission_target_anchor():
     sense, cortex = _setup()
     _tick(sense, cortex, _obs(step_count=0, visible=_IN_VIEW))
     _tick(sense, cortex, _obs(step_count=1, visible=_OUT_OF_VIEW))  # -> unverifiable
@@ -128,9 +129,13 @@ def test_target_decays_to_unknown_and_we_turn_to_reacquire():
         sense, cortex, _obs(step_count=UNVERIFIABLE_DECAY_STEPS, visible=_OUT_OF_VIEW)
     )
 
+    # Epistemic honesty remains: the *observation* is no longer current enough to
+    # claim that the target is there now. Mission continuity is a separate concern:
+    # losing line of sight must not erase which state/entity the mission is pursuing.
     assert cortex._claims["target_location"].freshness == "unknown"
     assert cortex.get_claim("target_location") is None
-    assert contract.skill == "turn_right"
+    assert contract.params["target_location"] == DOOR_XY
+    assert contract.skill == "navigate_to_object"
 
 
 def test_reacquiring_the_target_snaps_belief_back_to_current():

@@ -23,6 +23,7 @@ class OperationalMemory:
                     "verify_adjacent",
                     "done",
                 ],
+                "retained_claims": ["target_location"],
             },
             "search_for_object": {
                 "description": "Search for a target object and navigate to it.",
@@ -32,6 +33,7 @@ class OperationalMemory:
                     "verify_adjacent",
                     "done",
                 ],
+                "retained_claims": ["target_location"],
             },
         }
 

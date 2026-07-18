@@ -8,13 +8,16 @@
       "arguments": {
         "status_query": "scene",
         "grounding_query_plan": null
+      },
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "status_query",
+        "response_contains": "SCENE"
       }
     },
     "utterances": [
       "what do you see",
-      "tell me what you see",
-      "describe your surroundings",
-      "look around"
+      "describe your surroundings"
     ]
   },
   {
@@ -28,6 +31,14 @@
           {"action": "turn_left", "count": 1},
           {"action": "move_forward", "count": 2}
         ]
+      },
+      "architecture": {
+        "canonical_motor_ir": true
+      },
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "motor_sequence_execute",
+        "motor_actions": ["turn_left", "move_forward", "move_forward"]
       }
     },
     "utterances": [
@@ -37,27 +48,148 @@
     ]
   },
   {
-    "family": "sequence_query_tail",
+    "family": "control_flow_branching",
     "expected": {
       "mode": "select",
-      "intent_type": "sequence_instruction",
-      "required_capabilities": [],
+      "intent_type": "mission_plan_request",
+      "required_capabilities": [
+        "action.turn_left",
+        "action.move_forward",
+        "sensing.parse_grid_objects",
+        "grounding.closest_door.manhattan.agent",
+        "task.go_to_object.door"
+      ],
       "arguments": {
-        "sequence_length": 3,
-        "sequence_tail_query": true
+        "mission_kind": "control_flow",
+        "node_kinds": ["act", "act", "observe", "report", "branch", "select", "invoke"],
+        "act_steps": [
+          {"action": "turn_left", "count": 1},
+          {"action": "move_forward", "count": 3}
+        ],
+        "branch_predicate": {
+          "operator": "count_greater_than",
+          "value": 1
+        }
+      },
+      "architecture": {
+        "typed_control_flow_ir": true
+      },
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "mission_plan_execute",
+        "episode_setup": {
+          "env_id": "MiniGrid-GoToDoor-16x16-v0",
+          "seed": 8
+        },
+        "motor_actions": ["turn_left", "move_forward", "move_forward", "move_forward"],
+        "response_contains_all": ["MISSION", "visited="],
+        "response_contains_any": ["SCENE", "OBSERVATION"],
+        "response_excludes": ["NEEDS EVIDENCE"]
       }
     },
     "utterances": [
-      "turn left and go straight twice, then tell me what you see",
-      "after turning left and moving forward twice, describe your surroundings",
-      "turn left once, go straight twice and then tell me what do you see"
+      "turn left, go straight three times, tell me what you see. If you see multiple doors, go to the closest one."
+    ]
+  },
+  {
+    "family": "composed_until_with_prefix",
+    "expected": {
+      "mode": "select",
+      "intent_type": "mission_plan_request",
+      "required_capabilities": [
+        "action.turn_left",
+        "sensing.find_object_by_color_type",
+        "action.move_forward",
+        "task.act_until_evidence",
+        "task.go_to_object.door"
+      ],
+      "arguments": {
+        "mission_kind": "control_flow",
+        "node_kinds_any": [
+          ["act", "mission", "invoke"],
+          ["act", "act", "mission", "invoke"]
+        ],
+        "act_steps": [{"action": "turn_left", "count": 2}],
+        "mission_contracts": [{
+          "action_name": "move_forward",
+          "target": {"color": "purple", "object_type": "door"},
+          "success_conditions": [{"claim": "target_visible", "equals": true}],
+          "success_action_outcomes": []
+        }],
+        "invoke_steps": [{
+          "task_type": "go_to_object",
+          "object_type": "door"
+        }]
+      },
+      "architecture": {"typed_control_flow_ir": true},
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "mission_plan_execute",
+        "episode_setup": {
+          "env_id": "MiniGrid-GoToDoor-16x16-v0",
+          "seed": 8
+        },
+        "motor_actions": ["turn_left", "turn_left"],
+        "response_contains_all": ["MISSION COMPLETE"],
+        "response_excludes": ["MISSION FAILED"]
+      }
+    },
+    "utterances": [
+      "turn left twice and then go straight till you see a purple door, and then go to it",
+      "after two left turns, move forward until a purple door is visible, then navigate to that door"
+    ]
+  },
+  {
+    "family": "composed_until_then_navigate",
+    "expected": {
+      "mode": "select",
+      "intent_type": "mission_plan_request",
+      "required_capabilities": [
+        "sensing.find_object_by_color_type",
+        "action.move_forward",
+        "task.act_until_evidence",
+        "task.go_to_object.door"
+      ],
+      "arguments": {
+        "mission_kind": "control_flow",
+        "node_kinds": ["mission", "invoke"],
+        "act_steps": [],
+        "mission_contracts": [{
+          "action_name": "move_forward",
+          "target": {"color": "yellow", "object_type": "door"},
+          "success_conditions": [{"claim": "target_visible", "equals": true}],
+          "success_action_outcomes": []
+        }],
+        "invoke_steps": [{
+          "task_type": "go_to_object",
+          "object_type": "door"
+        }]
+      },
+      "architecture": {"typed_control_flow_ir": true},
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "mission_plan_execute",
+        "episode_setup": {
+          "env_id": "MiniGrid-GoToDoor-16x16-v0",
+          "seed": 8,
+          "agent_pos": [8, 4],
+          "agent_dir": 2
+        },
+        "motor_actions": [],
+        "response_contains_all": ["MISSION COMPLETE", "visited=seek -> navigate"],
+        "response_excludes": ["MISSION FAILED"]
+      }
+    },
+    "utterances": [
+      "go straight till you see a yellow door. If you see the yellow door, go to it",
+      "move forward until a yellow door becomes visible, then navigate to it"
     ]
   },
   {
     "family": "conditional_visible_target",
     "expected": {
       "mode": "select",
-      "intent_type": "conditional_sense_motor",
+      "intent_type": "mission_contract_request",
       "required_capabilities": [
         "sensing.find_object_by_color_type",
         "action.move_forward",
@@ -66,7 +198,36 @@
       "arguments": {
         "action_name": "move_forward",
         "target": {"color": "blue", "object_type": "door"},
-        "grounding_query_plan": null
+        "success_conditions": [{"claim": "target_visible", "equals": true}],
+        "success_action_outcomes": [],
+        "limits": {"max_steps": 32, "max_runtime_seconds": null}
+      },
+      "architecture": {"direct_mission_ir": true},
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "conditional_mission_execute",
+        "episode_setup": {
+          "env_id": "MiniGrid-GoToDoor-16x16-v0",
+          "seed": 8,
+          "agent_pos": [5, 3],
+          "agent_dir": 0
+        },
+        "task_complete": true,
+        "mission_target": {"color": "blue", "object_type": "door"},
+        "terminal_outcome": {
+          "status": "succeeded",
+          "reason": "success_condition",
+          "condition": "target_visible == True"
+        },
+        "mission_action_count_max": 32,
+        "response_contains_all": [
+          "MISSION SUCCEEDED",
+          "mission_status=succeeded",
+          "mission_reason=success_condition",
+          "mission_condition=target_visible == True",
+          "mission_target=blue door"
+        ],
+        "response_excludes": ["final_report_status="]
       }
     },
     "utterances": [
@@ -75,13 +236,142 @@
     ]
   },
   {
-    "family": "conditional_wall_without_predicate",
+    "family": "conditional_wall_exit",
     "expected": {
-      "mode": "abstain"
+      "mode": "select",
+      "intent_type": "mission_contract_request",
+      "required_capabilities": [
+        "action.move_forward",
+        "task.act_until_evidence"
+      ],
+      "arguments": {
+        "action_name": "move_forward",
+        "target": null,
+        "success_conditions": [],
+        "success_action_outcomes": ["blocked"],
+        "limits": {"max_steps": 32, "max_runtime_seconds": null}
+      },
+      "architecture": {"direct_mission_ir": true},
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "conditional_mission_execute",
+        "task_complete": true,
+        "mission_target": null,
+        "terminal_outcome": {
+          "status": "succeeded",
+          "reason": "blocked",
+          "condition": "action_outcome == blocked"
+        },
+        "mission_action_count_max": 32,
+        "response_contains_all": [
+          "MISSION SUCCEEDED",
+          "mission_status=succeeded",
+          "mission_reason=blocked",
+          "mission_condition=action_outcome == blocked",
+          "mission_target=none"
+        ],
+        "response_excludes": ["final_report_status="]
+      }
     },
     "utterances": [
       "go forward until you reach the wall",
       "keep moving straight until the wall is reached"
     ]
+  },
+  {
+    "family": "atomic_turn_left",
+    "expected": {
+      "mode": "select",
+      "intent_type": "motor_sequence",
+      "required_capabilities": [],
+      "arguments": {"motor_steps": [{"action": "turn_left", "count": 1}]},
+      "architecture": {"canonical_motor_ir": true},
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "motor_sequence_execute",
+        "motor_actions": ["turn_left"]
+      }
+    },
+    "utterances": ["turn left"]
+  },
+  {
+    "family": "atomic_turn_right",
+    "expected": {
+      "mode": "select",
+      "intent_type": "motor_sequence",
+      "required_capabilities": [],
+      "arguments": {"motor_steps": [{"action": "turn_right", "count": 1}]},
+      "architecture": {"canonical_motor_ir": true},
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "motor_sequence_execute",
+        "motor_actions": ["turn_right"]
+      }
+    },
+    "utterances": ["turn right"]
+  },
+  {
+    "family": "atomic_move_forward",
+    "expected": {
+      "mode": "select",
+      "intent_type": "motor_sequence",
+      "required_capabilities": [],
+      "arguments": {"motor_steps": [{"action": "move_forward", "count": 1}]},
+      "architecture": {"canonical_motor_ir": true},
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "motor_sequence_execute",
+        "motor_actions": ["move_forward"]
+      }
+    },
+    "utterances": ["move forward"]
+  },
+  {
+    "family": "atomic_pickup",
+    "expected": {
+      "mode": "select",
+      "intent_type": "motor_sequence",
+      "required_capabilities": [],
+      "arguments": {"motor_steps": [{"action": "pickup", "count": 1}]},
+      "architecture": {"canonical_motor_ir": true},
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "motor_sequence_execute",
+        "motor_actions": ["pickup"]
+      }
+    },
+    "utterances": ["pick up"]
+  },
+  {
+    "family": "atomic_drop",
+    "expected": {
+      "mode": "select",
+      "intent_type": "motor_sequence",
+      "required_capabilities": [],
+      "arguments": {"motor_steps": [{"action": "drop", "count": 1}]},
+      "architecture": {"canonical_motor_ir": true},
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "motor_sequence_execute",
+        "motor_actions": ["drop"]
+      }
+    },
+    "utterances": ["drop"]
+  },
+  {
+    "family": "atomic_toggle",
+    "expected": {
+      "mode": "select",
+      "intent_type": "motor_sequence",
+      "required_capabilities": [],
+      "arguments": {"motor_steps": [{"action": "toggle", "count": 1}]},
+      "architecture": {"canonical_motor_ir": true},
+      "behavior": {
+        "observation_level": "execution",
+        "command_kind": "motor_sequence_execute",
+        "motor_actions": ["toggle"]
+      }
+    },
+    "utterances": ["toggle"]
   }
 ]

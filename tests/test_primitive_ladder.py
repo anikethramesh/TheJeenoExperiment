@@ -95,7 +95,11 @@ class TestPhase11BPrimitiveLadder(unittest.TestCase):
 
         self.assertNotIn("I didn't understand", response)
         self.assertIsNotNone(session.last_operator_intent)
-        self.assertEqual(session.last_operator_intent.intent_type, "motor_command")
+        self.assertEqual(session.last_operator_intent.intent_type, "motor_sequence")
+        self.assertEqual(
+            [step.as_dict() for step in session.last_operator_intent.motor_steps],
+            [{"action": "move_forward", "count": 1}],
+        )
         self.assertIsNotNone(session.last_request_plan)
         self.assertEqual(session.last_request_plan.objective_type, "motor_control")
         self.assertIsNotNone(session.last_readiness_graph)
@@ -163,8 +167,10 @@ class TestPhase11BPrimitiveLadder(unittest.TestCase):
         self.assertIsNone(session.last_raw_motor_ticket)
         self.assertIsNotNone(session.last_request_plan)
         step_ids = {step.step_id for step in session.last_request_plan.steps}
-        self.assertTrue(any("sense" in step or "evidence" in step for step in step_ids))
-        self.assertTrue(any("execute" in step for step in step_ids))
+        self.assertEqual(step_ids, {"refuse"})
+        self.assertFalse(
+            any(step.operation == "execute" for step in session.last_request_plan.steps)
+        )
 
     def test_compound_mission_variants_create_mission_plan(self):
         for utterance in [

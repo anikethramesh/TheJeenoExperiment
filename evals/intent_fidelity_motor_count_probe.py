@@ -5,7 +5,7 @@ Verifies that the SmokeTestCompiler correctly parses word-number counts
 ordered motor sequences.
 
 Checks:
-  count_two_steps           — 'go straight two steps' → motor_command repeat_count=2
+  count_two_steps           — 'go straight two steps' → one typed motor step, count=2
   count_three_steps         — 'go straight three steps' → repeat_count=3
   count_twice               — 'turn right twice' → repeat_count=2  (already worked)
   count_digit               — 'move forward 4 times' → repeat_count=4
@@ -45,6 +45,16 @@ from jeenom.memory import OperationalMemory
 from jeenom.operator_station import OperatorStationSession
 
 
+def _is_single_step(intent, action: str, count: int) -> bool:
+    steps = list(intent.motor_steps or [])
+    return (
+        intent.intent_type == "motor_sequence"
+        and len(steps) == 1
+        and steps[0].action == action
+        and steps[0].count == count
+    )
+
+
 def main() -> int:
     metrics: dict[str, bool] = {}
 
@@ -53,39 +63,19 @@ def main() -> int:
 
     # ── Count word parsing ────────────────────────────────────────────────────
     i1 = compiler.compile_operator_intent("go straight two steps", memory=memory)
-    metrics["count_two_steps"] = (
-        i1.intent_type == "motor_command"
-        and i1.action_name == "move_forward"
-        and i1.repeat_count == 2
-    )
+    metrics["count_two_steps"] = _is_single_step(i1, "move_forward", 2)
 
     i2 = compiler.compile_operator_intent("go straight three steps", memory=memory)
-    metrics["count_three_steps"] = (
-        i2.intent_type == "motor_command"
-        and i2.action_name == "move_forward"
-        and i2.repeat_count == 3
-    )
+    metrics["count_three_steps"] = _is_single_step(i2, "move_forward", 3)
 
     i3 = compiler.compile_operator_intent("turn right twice", memory=memory)
-    metrics["count_twice"] = (
-        i3.intent_type == "motor_command"
-        and i3.action_name == "turn_right"
-        and i3.repeat_count == 2
-    )
+    metrics["count_twice"] = _is_single_step(i3, "turn_right", 2)
 
     i4 = compiler.compile_operator_intent("move forward 4 times", memory=memory)
-    metrics["count_digit"] = (
-        i4.intent_type == "motor_command"
-        and i4.action_name == "move_forward"
-        and i4.repeat_count == 4
-    )
+    metrics["count_digit"] = _is_single_step(i4, "move_forward", 4)
 
     i5 = compiler.compile_operator_intent("go straight", memory=memory)
-    metrics["count_default_one"] = (
-        i5.intent_type == "motor_command"
-        and i5.action_name == "move_forward"
-        and i5.repeat_count == 1
-    )
+    metrics["count_default_one"] = _is_single_step(i5, "move_forward", 1)
 
     # ── Multi-motor sequence detection ────────────────────────────────────────
     i6 = compiler.compile_operator_intent(

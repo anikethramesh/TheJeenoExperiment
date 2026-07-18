@@ -5,7 +5,15 @@ from collections import deque
 from .command_registry import DIRECT_ACTION_SKILLS, canonical_primitives_for_skill
 from .plan_cache import skill_key
 from .primitive_library import ACTION_PRIMITIVES
-from .schemas import ExecutionContext, ExecutionReport, PrimitiveCall, SkillPlanTemplate
+from .schemas import (
+    ActionOutcome,
+    EvidenceAcquisitionPlan,
+    ExecutionContext,
+    ExecutionReport,
+    MotorStep,
+    PrimitiveCall,
+    SkillPlanTemplate,
+)
 from .sense import _TRAVERSE_TO_ADJACENT
 
 
@@ -179,6 +187,15 @@ class MiniGridSpine:
                         status="failed",
                         reason="no_path_found",
                         progress={"contract": execution_contract.skill, "path": runtime["path"]},
+                        evidence_plan=EvidenceAcquisitionPlan(
+                            claim="reachability",
+                            actions=(MotorStep(action="turn_right", count=1),),
+                            max_attempts=4,
+                            reason=(
+                                "No route is supported by the currently observed topology."
+                            ),
+                            source="minigrid_spine",
+                        ),
                     )
                 continue
 
@@ -235,6 +252,11 @@ class MiniGridSpine:
                 "steps_taken": self._steps_taken,
                 "step_budget": self.step_budget,
             },
+            action_outcome=ActionOutcome(
+                action_name=str(execution_contract.skill or "unknown"),
+                kind="budget_exhausted",
+                detail="steering step budget exhausted before actuation",
+            ),
         )
 
     def _execute_env_action(self, action_name, execution_contract, runtime):
@@ -250,7 +272,53 @@ class MiniGridSpine:
         if self._budget_exhausted():
             return self._budget_exhausted_report(execution_contract)
 
-        observation, reward, terminated, truncated, info = self.adapter.act(int(action_spec.runtime_value))
+        try:
+            preflight = self.adapter.preflight_action(action_name)
+            if not preflight.allowed:
+                outcome = ActionOutcome(
+                    action_name=action_name,
+                    kind=str(preflight.reason),
+                    preflight=True,
+                    detail=preflight.detail,
+                )
+                return ExecutionReport(
+                    status="failed",
+                    reason=outcome.kind,
+                    progress={
+                        "contract": execution_contract.skill,
+                        "executed_action": None,
+                        "path": runtime.get("path"),
+                    },
+                    source="spine",
+                    action_outcome=outcome,
+                )
+            before = self.adapter.capture_action_state(action_name)
+            observation, reward, terminated, truncated, info = self.adapter.act(
+                int(action_spec.runtime_value)
+            )
+            outcome = self.adapter.normalize_action_outcome(
+                action_name,
+                before,
+                terminated=terminated,
+                truncated=truncated,
+            )
+        except Exception as exc:  # normalize substrate/controller faults at the boundary
+            outcome = ActionOutcome(
+                action_name=action_name,
+                kind="controller_failure",
+                detail=str(exc),
+            )
+            return ExecutionReport(
+                status="failed",
+                reason="controller_failure",
+                progress={
+                    "contract": execution_contract.skill,
+                    "executed_action": None,
+                    "path": runtime.get("path"),
+                },
+                source="spine",
+                action_outcome=outcome,
+            )
         self._steps_taken += 1
         done = terminated or truncated
 
@@ -261,13 +329,14 @@ class MiniGridSpine:
                 status = "failed"
             else:
                 status = "running"
-        elif done:
+        elif outcome.kind != "executed":
             status = "failed"
         else:
             status = "running"
 
         return ExecutionReport(
             status=status,
+            reason=outcome.kind if status == "failed" else None,
             progress={
                 "reward": reward,
                 "terminated": terminated,
@@ -278,6 +347,7 @@ class MiniGridSpine:
                 "step_count": observation.step_count,
             },
             source="spine",
+            action_outcome=outcome,
         )
 
     def _plan_grid_path(self, params, percepts):

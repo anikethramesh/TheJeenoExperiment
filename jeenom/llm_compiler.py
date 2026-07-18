@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import copy
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -13,10 +14,16 @@ from .planning_semantics import PlanningSemantics
 from .primitive_library import library_payload, primitive_names
 from .semantic_normalizer import normalize_distance_ordinal, get_semantic_constraints
 from .schemas import (
+    ACTION_OUTCOME_KINDS,
+    ClaimPredicate,
     EvidenceFrame,
     ExecutionContract,
     ExecutionContext,
     MemoryUpdate,
+    MissionLimits,
+    MissionContractRequest,
+    MissionPlanRequest,
+    MissionTerminationPolicy,
     MotorStep,
     OPERATOR_COLORS,
     OPERATOR_INTENT_TYPES,
@@ -34,11 +41,32 @@ from .schemas import (
     memory_updates_json_schema,
     get_registered_object_types,
     operator_intent_json_schema,
+    mission_contract_request_json_schema,
+    mission_plan_request_json_schema,
     procedure_recipe_json_schema,
     sense_plan_json_schema,
     skill_plan_json_schema,
     task_request_json_schema,
 )
+
+
+def _mission_termination_policy(
+    *,
+    success_conditions: list[ClaimPredicate],
+    success_action_outcomes: list[str] | None = None,
+    max_steps: int = 32,
+) -> MissionTerminationPolicy:
+    successful = list(success_action_outcomes or [])
+    return MissionTerminationPolicy(
+        success_conditions=success_conditions,
+        success_action_outcomes=successful,
+        interrupt_action_outcomes=[
+            kind
+            for kind in ACTION_OUTCOME_KINDS
+            if kind != "executed" and kind not in successful
+        ],
+        limits=MissionLimits(max_steps=max_steps, max_runtime_seconds=None),
+    )
 
 
 class CompilerBackend(ABC):
@@ -229,7 +257,7 @@ class CompilerBackend(ABC):
         capability_manifest: dict[str, Any] | None = None,
         active_claims_summary: dict[str, Any] | None = None,
         pending_proposal: dict[str, Any] | None = None,
-    ) -> OperatorIntent:
+    ) -> OperatorIntent | MissionContractRequest | MissionPlanRequest:
         raise NotImplementedError
 
 
@@ -415,6 +443,20 @@ def parse_motor_clause(
     return results
 
 
+def _has_multiple_structural_clauses(text: str) -> bool:
+    """Detect explicit clause boundaries without interpreting either clause."""
+    normalized = " ".join(text.strip().split())
+    parts = [
+        part.strip()
+        for part in re.split(
+            r"[.;]|\b(?:and\s+then|then|followed\s+by)\b|,",
+            normalized,
+        )
+        if part.strip()
+    ]
+    return len(parts) >= 2
+
+
 def _parse_motor_sequence(
     normalized: str,
     object_terms: tuple[str, ...] = _MOTOR_TASK_OBJECT_TERMS,
@@ -495,6 +537,9 @@ class SmokeTestCompiler(CompilerBackend):
         return ProcedureRecipe(
             task_type=task.task_type,
             steps=list(recipe),
+            retained_claims=list(
+                memory.understanding.get(task.task_type, {}).get("retained_claims", [])
+            ),
             source=self.name,
             compiler_backend=self.name,
             validated=True,
@@ -663,7 +708,7 @@ class SmokeTestCompiler(CompilerBackend):
         capability_manifest: dict[str, Any] | None = None,
         active_claims_summary: dict[str, Any] | None = None,
         pending_proposal: dict[str, Any] | None = None,
-    ) -> OperatorIntent:
+    ) -> OperatorIntent | MissionContractRequest | MissionPlanRequest:
         self.record_call(
             method_name="compile_operator_intent",
             backend=self.name,
@@ -737,6 +782,25 @@ class SmokeTestCompiler(CompilerBackend):
         # Sequential pattern detected BEFORE navigation/grounding checks.
         # Structural shape (multi-step) must be determined before content-specific
         # patterns run — door_match etc. would otherwise grab only the first step.
+        if " and " in normalized:
+            _left_conditional_e, _right_conditional_e = normalized.split(" and ", 1)
+            if (
+                re.search(r"\b(?:until|till)\b", _right_conditional_e)
+                and parse_motor_command(
+                    _left_conditional_e,
+                    self.motor_object_terms(),
+                )
+                is not None
+            ):
+                return OperatorIntent(
+                    intent_type="sequence_instruction",
+                    utterance_steps=[_left_conditional_e, _right_conditional_e],
+                    confidence=0.9,
+                    reason=(
+                        "Deterministic fallback preserved a conditional mission as "
+                        "one step in a heterogeneous sequence."
+                    ),
+                )
         _seq_split_e = re.compile(r"\b(?:and\s+then|then|followed\s+by)\b")
         _seq_pre_e = re.compile(
             r"^\s*(?:(?:do|execute|run|perform|also)\s+)?(?:a\s+|the\s+|an\s+)?(?:first\s+)?"
@@ -1765,6 +1829,22 @@ class SmokeTestCompiler(CompilerBackend):
                 reason="Pickup key task is unsupported.",
             )
 
+        until_open_door = re.search(
+            r"\b(?:toggle|open)\b.*\b(?:until|till)\b.*\bdoor\b.*\bopen\b",
+            normalized,
+        )
+        if until_open_door is not None:
+            return MissionContractRequest(
+                mission_kind="act_until_evidence",
+                target={"color": None, "object_type": "door"},
+                action_name="toggle",
+                success_conditions=[ClaimPredicate(claim="door_state", equals="open")],
+                success_action_outcomes=[],
+                limits=MissionLimits(max_steps=32, max_runtime_seconds=None),
+                confidence=0.95,
+                reason="Repeat toggle until fresh door-state evidence reports open.",
+            )
+
         if re.search(r"\b(?:toggle|open|unlock)\b", normalized) and re.search(
             r"\bdoor\b", normalized
         ):
@@ -1791,30 +1871,43 @@ class SmokeTestCompiler(CompilerBackend):
             color = until_target.group("color")
             color = "grey" if color == "gray" else color
             conditional_object_type = until_target.group("object_type")
-            return OperatorIntent(
-                intent_type="conditional_sense_motor",
+            wall_is_named = bool(
+                re.search(r"\b(?:wall|blocked|cannot\s+move|can't\s+move)\b", normalized)
+            )
+            return MissionContractRequest(
+                mission_kind="act_until_evidence",
                 target={
                     "color": color,
                     "object_type": conditional_object_type,
                 },
                 action_name="move_forward",
-                capability_status="executable",
-                required_capabilities=[
-                    "sensing.find_object_by_color_type",
-                    "action.move_forward",
-                    "task.act_until_evidence",
-                ],
-                steering_directive=SteeringDirective(
-                    budget={"max_steps": 32},
-                    scope="visible_only",
-                    risk="operator_authorized",
-                    stopping_rule="first_match",
-                ),
+                success_conditions=[ClaimPredicate(claim="target_visible", equals=True)],
+                success_action_outcomes=["blocked"] if wall_is_named else [],
+                limits=MissionLimits(max_steps=32, max_runtime_seconds=None),
                 confidence=0.95,
                 reason=(
                     "Deterministic fallback preserved an until-visible condition as "
                     "a bounded conditional evidence mission."
                 ),
+            )
+
+        until_wall = re.search(
+            r"\b(?:until|till)\b.*\b(?:wall|blocked)\b",
+            normalized,
+        )
+        if until_wall is not None and re.search(
+            r"\b(?:go\s+straight|go\s+forward|move\s+forward|advance|keep\s+moving\s+straight)\b",
+            normalized,
+        ):
+            return MissionContractRequest(
+                mission_kind="act_until_evidence",
+                target=None,
+                action_name="move_forward",
+                success_conditions=[],
+                success_action_outcomes=["blocked"],
+                limits=MissionLimits(max_steps=32, max_runtime_seconds=None),
+                confidence=0.95,
+                reason="Repeat forward motion until normalized blockage is reported.",
             )
 
         # Ambiguous navigation to a typed object without a color specifier.
@@ -1883,9 +1976,13 @@ class SmokeTestCompiler(CompilerBackend):
             normalized,
         ):
             return OperatorIntent(
-                intent_type="conditional_sense_motor",
+                intent_type="ambiguous",
+                capability_status="needs_clarification",
                 confidence=0.9,
-                reason="Conditional motor command requires Sense evidence before Spine actuation.",
+                reason=(
+                    "Conditional motor command requires an explicit typed success "
+                    "condition before Spine actuation."
+                ),
             )
 
         # Expand implicit motor commands into explicit sequences
@@ -1911,16 +2008,15 @@ class SmokeTestCompiler(CompilerBackend):
                 reason=f"Multi-motor sequence: {len(_motor_seq)} actions.",
             )
 
-        # Motor-command pattern: "go straight for N steps", "turn right twice", etc.
+        # Atomic motor pattern: use the same typed IR as compound motor requests.
         _motor = parse_motor_command(motor_text, self.motor_object_terms())
         if _motor is not None:
             action_name, count = _motor
             return OperatorIntent(
-                intent_type="motor_command",
-                action_name=action_name,
-                repeat_count=count,
+                intent_type="motor_sequence",
+                motor_steps=[MotorStep(action=action_name, count=count)],
                 confidence=0.9,
-                reason=f"Deterministic motor command: {action_name} × {count}.",
+                reason=f"Deterministic typed motor sequence: {action_name} × {count}.",
             )
 
         return OperatorIntent(
@@ -2049,7 +2145,7 @@ class LLMCompiler(CompilerBackend):
         capability_manifest: dict[str, Any] | None = None,
         active_claims_summary: dict[str, Any] | None = None,
         pending_proposal: dict[str, Any] | None = None,
-    ) -> OperatorIntent:
+    ) -> OperatorIntent | MissionContractRequest | MissionPlanRequest:
         object_types = list(self.object_types())
         payload = {
             "utterance": utterance,
@@ -2077,18 +2173,145 @@ class LLMCompiler(CompilerBackend):
             "Supported ascending terms: " + ", ".join(semantic_bounds["ascending_distance_terms"]) + ". "
             "Do not invent new ordinals or distance terms."
         )
+        operator_schema = operator_intent_json_schema(object_types=object_types)
+        general_tool_schema = copy.deepcopy(operator_schema)
+        general_tool_schema["properties"]["intent_type"]["enum"] = list(
+            OPERATOR_INTENT_TYPES
+        )
+        compile_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "submit_operator_intent",
+                    "description": (
+                        "Compile one atomic request, simple motor sequence, query, control, "
+                        "or legacy linear procedure. Do not use for observation-dependent "
+                        "or branching multi-primitive requests."
+                    ),
+                    "strict": True,
+                    "parameters": general_tool_schema,
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "submit_mission_contract",
+                    "description": (
+                        "Compile one bounded action-until-evidence mission only when that "
+                        "condition is the complete request. If the utterance has work before "
+                        "or after the loop, use submit_mission_plan and embed this contract "
+                        "as a mission node."
+                    ),
+                    "strict": True,
+                    "parameters": mission_contract_request_json_schema(
+                        object_types=object_types
+                    ),
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "submit_mission_plan",
+                    "description": (
+                        "Compile the complete request into one bounded typed control-flow "
+                        "graph. Use when several primitives are ordered or when observation "
+                        "results control a later branch. A bounded UNTIL/TILL loop with any "
+                        "prefix or continuation is a mission node in this graph."
+                    ),
+                    "strict": True,
+                    "parameters": mission_plan_request_json_schema(
+                        object_types=object_types
+                    ),
+                },
+            },
+        ]
+
+        def parse_compiled_request(
+            data: Any,
+        ) -> OperatorIntent | MissionContractRequest | MissionPlanRequest:
+            tool_name = None
+            arguments = data
+            if isinstance(data, dict) and "__jeenom_tool_name__" in data:
+                tool_name = data.get("__jeenom_tool_name__")
+                arguments = data.get("__jeenom_tool_arguments__")
+            if tool_name == "submit_mission_plan":
+                parsed = MissionPlanRequest.from_dict(
+                    arguments,
+                    object_types=object_types,
+                )
+            elif tool_name == "submit_mission_contract" or (
+                tool_name is None
+                and isinstance(arguments, dict)
+                and arguments.get("mission_kind") == "act_until_evidence"
+            ):
+                parsed = MissionContractRequest.from_dict(
+                    arguments,
+                    object_types=object_types,
+                )
+            elif (
+                tool_name is None
+                and isinstance(arguments, dict)
+                and arguments.get("mission_kind") == "control_flow"
+            ):
+                parsed = MissionPlanRequest.from_dict(
+                    arguments, object_types=object_types
+                )
+            else:
+                if tool_name not in {None, "submit_operator_intent"}:
+                    raise SchemaValidationError(
+                        f"Unknown operator compile tool: {tool_name}"
+                    )
+                parsed = OperatorIntent.from_dict(
+                    arguments, object_types=object_types
+                )
+
+            if (
+                isinstance(parsed, MissionContractRequest)
+                and _has_multiple_structural_clauses(utterance)
+            ):
+                raise SchemaValidationError(
+                    "A narrow MissionContractRequest cannot cover structurally multiple "
+                    "clauses; emit one MissionPlanRequest preserving every clause"
+                )
+            if (
+                isinstance(parsed, OperatorIntent)
+                and parsed.intent_type == "motor_sequence"
+                and _has_multiple_structural_clauses(utterance)
+                and parse_motor_clause(
+                    " ".join(utterance.lower().strip().split()),
+                    self.motor_object_terms(),
+                )
+                is None
+            ):
+                raise SchemaValidationError(
+                    "motor_sequence cannot cover the complete utterance; non-motor "
+                    "clauses require a MissionPlanRequest"
+                )
+            return parsed
+
         return self._compile_or_fallback(
             method_name="compile_operator_intent",
             schema_name="jeenom_operator_intent",
-            schema=operator_intent_json_schema(object_types=object_types),
-            parser=lambda data: OperatorIntent.from_dict(
-                data,
-                object_types=object_types,
-            ),
+            schema=operator_schema,
+            parser=parse_compiled_request,
+            tools=compile_tools,
             system_prompt=(
-                "You are the JEENOM operator intent compiler. Convert the operator utterance "
-                "into one typed OperatorIntent. You only describe intent; you do not update "
-                "memory, execute tasks, or call tools. The payload's supported.object_types "
+                "You are the JEENOM operator request compiler. Choose exactly one supplied "
+                "tool and call it exactly once with the complete utterance's typed meaning. "
+                "Never split one utterance across tools. You only describe "
+                "intent; you do not update memory, execute tasks, or call other tools. "
+                "TOOL DECISION PRIORITY: If the utterance contains actions followed by an "
+                "observation/report and a later IF/WHEN/ONLY-WHEN decision based on what was "
+                "observed, you MUST call submit_mission_plan. This rule overrides the final "
+                "clause looking like task_instruction, target selection, scene query, or "
+                "sequence_instruction. Preserve every prefix action, the observation, the "
+                "report, the predicate, and both branch outcomes in the graph; never collapse "
+                "the request to its last navigation clause. Use submit_mission_contract only "
+                "when one repeated action UNTIL a terminal condition is the whole utterance. "
+                "UNTIL/TILL plus any prefix or continuation MUST use submit_mission_plan. "
+                "Use submit_operator_intent "
+                "for atomic requests and simple all-motor sequences. "
+                "The payload's supported.object_types "
                 "and capability_manifest are authoritative. An object type being registered "
                 "does not make a task executable; require the exact task/grounding capability "
                 "handle declared by the manifest. Examples below use MiniGrid doors only as "
@@ -2257,14 +2480,8 @@ class LLMCompiler(CompilerBackend):
                 "(e.g. ['go to the red door', 'go to the green door']). "
                 "Use sequence_instruction when steps are multi-word task phrases, not "
                 "single-word labels. Set required_capabilities=[]. "
-                "When the operator issues a direct motor action — e.g. 'go straight for 3 steps', "
-                "'turn right twice', 'move forward once', 'turn left 4 times' — emit "
-                "intent_type='motor_command' with action_name set to the primitive key "
-                "('move_forward', 'turn_right', 'turn_left', 'pickup', 'toggle') and "
-                "repeat_count set to the integer count (default 1). Motor commands are "
-                "low-level control requests that require station authorization with a "
-                "RawMotorTicket before execution. "
-                "When the operator issues a sequence made only of direct motor actions — e.g. "
+                "When the operator issues one or more direct motor actions — e.g. 'turn left', "
+                "'go straight for 3 steps', or "
                 "'turn left twice and go forward once', 'turn right then move forward two "
                 "steps' — emit intent_type='motor_sequence', set utterance_steps=null, and "
                 "encode motor_steps as typed objects, for example "
@@ -2273,36 +2490,53 @@ class LLMCompiler(CompilerBackend):
                 "motor clauses in motor_steps. "
                 "Do not emit sequence_instruction for all-motor sequences. "
                 "Set required_capabilities=[]. "
-                "When the operator combines MULTIPLE DISTINCT steps of DIFFERENT kinds in one "
-                "utterance — a motor action, a navigation task, and/or a scene question — joined "
-                "by 'then', 'and', 'and then', commas, or similar, decompose it into "
-                "intent_type='sequence_instruction' with utterance_steps set to the ordered list "
-                "of atomic step phrases, one phrase per step. A step phrase may be a motor action "
-                "('turn left', 'go forward twice'), a task instruction ('go to the red door'), or "
-                "a scene/observation question ('what door do you see', 'what do you see around "
-                "you'). Example: utterance='turn left and go straight twice and tell me what door "
-                "you see' -> intent_type='sequence_instruction', utterance_steps=['turn left', "
-                "'go straight twice', 'what door do you see']. The station orchestrates the steps "
-                "in order, each through its own authorized command path. Decompose ONLY genuinely "
-                "multi-step requests; never split a single coherent instruction. Reserve "
-                "motor_sequence for chains made ONLY of motor actions; use sequence_instruction "
-                "whenever the steps mix kinds or include a task or a question. "
-                "Set required_capabilities=[]. "
+                "MISSION PLANS: Call submit_mission_plan whenever one request requires "
+                "multiple dependent primitives, an observation whose result controls later "
+                "work, or an if/else branch. Emit one bounded control_flow graph, never several "
+                "tool calls and never raw utterance_steps. Node edges preserve execution order. "
+                "act nodes contain canonical action/count; observe nodes acquire scene_objects "
+                "and bind their typed result; report nodes deliver scene or binding output; "
+                "branch nodes evaluate a typed predicate over a binding; select nodes ground a "
+                "target from a binding; invoke nodes call a typed task with that target binding. "
+                "mission nodes embed one bounded MissionContractRequest and may bind the "
+                "fresh target that satisfied target_visible; a following invoke node consumes "
+                "that target binding. Use a mission node whenever a bounded UNTIL/TILL loop is "
+                "one step of a larger request. The child contract retains its typed action, "
+                "target, successful exits, and finite limits. "
+                "Composition example: 'turn right, move forward until a blue door is "
+                "visible, then go to it' becomes act(turn_right,1) -> mission(contract={"
+                "action_name:move_forward,target:{color:blue,object_type:door},"
+                "success_conditions:[{claim:target_visible,equals:true}],"
+                "success_action_outcomes:[],limits:{max_steps:32,max_runtime_seconds:null}},"
+                "target_binding=target) -> invoke(go_to_object,door,target). The repeated "
+                "movement belongs inside mission.contract; never replace it with act(count=1). "
+                "For each node, populate only the payload matching kind and set every other "
+                "payload null. Non-branch nodes use next_node and set when_true/when_false null; "
+                "branch nodes set next_node null and choose when_true/when_false edges. A null "
+                "edge ends successfully. Example: 'turn left, go straight three times, tell me "
+                "what you see; if you see multiple doors, go to the closest one' becomes: "
+                "act(turn_left,1) -> act(move_forward,3) -> observe(scene_objects, door, "
+                "bind=doors) -> report(scene) -> branch(count_greater_than, doors, 1); the true "
+                "edge selects closest door by manhattan from agent into target, then invokes "
+                "go_to_object door with target; the false edge is null. The observation occurs "
+                "after the movement and the report occurs before the branch. "
+                "Simple all-motor chains remain one operator_intent motor_sequence. "
                 "When the operator says to repeat one motor action UNTIL or TILL a target "
-                "becomes visible — e.g. 'go straight until you see a blue door' — emit "
-                "intent_type='conditional_sense_motor', target={color:'blue',object_type:'door'}, "
-                "action_name='move_forward', repeat_count=null, required_capabilities=["
-                "'sensing.find_object_by_color_type','action.move_forward',"
-                "'task.act_until_evidence'], and steering_directive={budget:{max_steps:32,"
-                "max_clarifications:null},scope:'visible_only',risk:'operator_authorized',"
-                "stopping_rule:'first_match'}. Do not emit motor_command or motor_sequence "
+                "becomes visible — e.g. 'go straight until you see a blue door' — call "
+                "submit_mission_contract with mission_kind='act_until_evidence', "
+                "target={color:'blue',object_type:'door'}, action_name='move_forward', "
+                "success_conditions=[{claim:'target_visible',equals:true}], "
+                "success_action_outcomes=[], and limits={max_steps:32,"
+                "max_runtime_seconds:null}. Do not emit operator_intent "
                 "for an until/till request, because that would discard the stop condition. "
-                "The ONLY supported stop predicate is target_visible (an object becoming "
-                "visible). If an until/till request names a stop condition that is NOT an "
-                "object becoming visible — e.g. 'until you reach the wall', 'until blocked', "
-                "'until you can't move' — that guard has no supported predicate: emit "
-                "intent_type='unsupported' with a reason naming the missing predicate, "
-                "rather than attempting conditional_sense_motor or bare motion. "
+                "For 'go forward until you reach the wall', emit target=null, success_conditions=[], "
+                "success_action_outcomes=['blocked'], remove 'blocked' from interrupt outcomes, "
+                "and require only action.move_forward plus task.act_until_evidence. If the "
+                "operator says target-visible OR wall, include both the target_visible claim "
+                "and blocked successful outcome. For 'toggle until the door is open', use "
+                "target={color:null,object_type:'door'}, action_name='toggle', and the success "
+                "condition {claim:'door_state',equals:'open'}. Blockage is an interrupt unless "
+                "the operator explicitly names it as a successful exit. "
                 "Do NOT classify concept-teach utterances as task_instruction. "
                 "Do NOT try to execute the concept's underlying instruction yourself. "
                 "Concepts listing query 'list concepts', 'what concepts do you know', "
@@ -2341,6 +2575,19 @@ class LLMCompiler(CompilerBackend):
     def compile_procedure(self, task: TaskRequest, available_task_primitives, memory) -> ProcedureRecipe:
         task_types = sorted(memory.understanding)
         primitive_list = primitive_names(available_task_primitives)
+        expected_retained_claims = list(
+            memory.understanding.get(task.task_type, {}).get("retained_claims", [])
+        )
+
+        def parse_recipe(data: Any) -> ProcedureRecipe:
+            recipe = ProcedureRecipe.from_dict(data)
+            if recipe.retained_claims != expected_retained_claims:
+                raise SchemaValidationError(
+                    "ProcedureRecipe.retained_claims must exactly match task semantics: "
+                    + repr(expected_retained_claims)
+                )
+            return recipe
+
         payload = {
             "task_request": asdict(task),
             "available_task_primitives": library_payload(available_task_primitives),
@@ -2351,11 +2598,12 @@ class LLMCompiler(CompilerBackend):
             method_name="compile_procedure",
             schema_name="jeenom_procedure_recipe",
             schema=procedure_recipe_json_schema(primitive_list, task_types),
-            parser=ProcedureRecipe.from_dict,
+            parser=parse_recipe,
             system_prompt=(
                 "You are the JEENOM cortical compiler. Compose a typed high-level ProcedureRecipe "
                 "using only task primitive names from the provided library. Output a reusable task "
-                "recipe, not per-tick executable steps."
+                "recipe, not per-tick executable steps. Copy retained_claims exactly from the "
+                "selected task type's understanding record; do not invent retention policy."
             ),
             user_payload=payload,
             fallback_call=lambda: self.fallback.compile_procedure(
@@ -2475,6 +2723,7 @@ class LLMCompiler(CompilerBackend):
         fallback_call: Callable[[], Any],
         allowed_primitive_names: set[str] | None = None,
         capability_manifest: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ):
         if self.fallback_reason:
             self.record_call(
@@ -2495,6 +2744,8 @@ class LLMCompiler(CompilerBackend):
             "schema": schema,
             "max_tokens": requested_max_tokens,
         }
+        if tools is not None:
+            base_request["tools"] = tools
         self.log(
             f"{method_name} requested max_tokens={requested_max_tokens} on model {self.model}"
         )
@@ -2600,6 +2851,23 @@ class LLMCompiler(CompilerBackend):
                 capability_manifest=capability_manifest,
             )
             return parsed
+        if isinstance(parsed, (MissionContractRequest, MissionPlanRequest)):
+            if capability_manifest is not None:
+                manifest_handles = self._manifest_capability_handles(capability_manifest)
+                required_capabilities = (
+                    parsed.required_capabilities_for(self.planning_semantics)
+                    if isinstance(parsed, MissionPlanRequest)
+                    else parsed.required_capabilities
+                )
+                unknown = sorted(
+                    set(required_capabilities) - manifest_handles
+                )
+                if unknown:
+                    raise SchemaValidationError(
+                        f"{type(parsed).__name__} requires handles absent from the manifest: "
+                        + ", ".join(unknown)
+                    )
+            return parsed
         return parsed
 
     @staticmethod
@@ -2683,15 +2951,20 @@ class LLMCompiler(CompilerBackend):
                 },
             ],
             "max_tokens": request_payload["max_tokens"],
-            "response_format": {
+        }
+        if request_payload.get("tools") is not None:
+            body["tools"] = request_payload["tools"]
+            body["tool_choice"] = "required"
+            body["parallel_tool_calls"] = False
+        else:
+            body["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
                     "name": request_payload["schema_name"],
                     "schema": request_payload["schema"],
                     "strict": True,
                 },
-            },
-        }
+            }
 
         req = urllib.request.Request(
             url="https://openrouter.ai/api/v1/chat/completions",
@@ -2716,6 +2989,28 @@ class LLMCompiler(CompilerBackend):
         refusal = message.get("refusal")
         if refusal:
             raise RuntimeError(f"Model refusal: {refusal}")
+
+        if request_payload.get("tools") is not None:
+            tool_calls = message.get("tool_calls")
+            if not isinstance(tool_calls, list) or len(tool_calls) != 1:
+                raise SchemaValidationError(
+                    "Expected exactly one operator compiler tool call"
+                )
+            function = tool_calls[0].get("function") or {}
+            name = function.get("name")
+            raw_arguments = function.get("arguments")
+            if not isinstance(name, str) or not isinstance(raw_arguments, str):
+                raise SchemaValidationError("Malformed operator compiler tool call")
+            try:
+                arguments = json.loads(raw_arguments)
+            except json.JSONDecodeError as exc:
+                raise SchemaValidationError(
+                    f"Tool arguments were not valid JSON: {exc}"
+                ) from exc
+            return {
+                "__jeenom_tool_name__": name,
+                "__jeenom_tool_arguments__": arguments,
+            }
 
         content = message.get("content")
         if not isinstance(content, str):

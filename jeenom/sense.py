@@ -1,10 +1,5 @@
 from __future__ import annotations
 
-from .claim_freshness import (
-    FRESHNESS_UNVERIFIABLE,
-    OBSERVATION_KIND,
-    ttl_for_kind,
-)
 from .plan_cache import sense_key
 from .primitive_library import SENSING_PRIMITIVES
 from .schemas import (
@@ -255,6 +250,13 @@ class MiniGridSense:
         if sample.target_visible:
             claims["target_location"] = sample.target_location
             claims["target_object"] = sample.target_object
+            target_object = sample.target_object or {}
+            if target_object.get("type") in _OPEN_STATE_PASSABLE:
+                claims["door_state"] = {
+                    0: "open",
+                    1: "closed",
+                    2: "locked",
+                }.get(target_object.get("state"), "unknown")
         return OperationalEvidence(claims=claims, confidence=1.0, source="sense")
 
     def project_to_spine(self, sample: WorldModelSample):
@@ -495,37 +497,18 @@ class MiniGridSense:
     def _accumulate_passable_belief(
         self, observed_passable: set[tuple[int, int]], tick: int
     ) -> set[tuple[int, int]]:
-        """Return the believed-passable set: observed cells plus cells seen recently
-        enough not to have decayed out of belief.
+        """Return MiniGrid's persistent, substrate-owned topology belief.
 
-        Observed-this-tick cells refresh to ``current``; cells unseen for fewer than
-        ``UNVERIFIABLE_DECAY_STEPS`` ticks remain ``unverifiable`` (still believed);
-        cells unseen at/after the threshold decay to ``unknown`` and are dropped.
-
-        # TECH-DEBT(occupancy-decay-sites): claim unification merged the cortex belief
-        # store into the single mission-scoped memory.claims store, but this spatial
-        # passable belief still decays here in the perception layer via the same
-        # freshness TTL, as a separate per-cell store. It stays Sense-side because the
-        # planner reads passable_positions from percepts before the cortex runs, and
-        # folding per-cell occupancy onto ClaimRecord would change per-cell decay
-        # semantics and add hundreds of validated records per tick. This second decay
-        # site is deliberately deferred (not closed by the claim merge).
+        MiniGrid geometry is static for an episode. Looking away is therefore not an
+        invalidation event: observed passable cells remain usable until the substrate
+        observes a contradiction (handled above) or this Sense instance is replaced
+        at the episode boundary. Dynamic substrates own different invalidation rules;
+        Cortex never interprets these coordinates or imposes an observation TTL on
+        the substrate's native state-space fragment.
         """
         for cell in observed_passable:
             self._passable_belief[cell] = tick
-
-        ttl = ttl_for_kind(OBSERVATION_KIND, freshness=FRESHNESS_UNVERIFIABLE)
-        accumulated: set[tuple[int, int]] = set()
-        expired: list[tuple[int, int]] = []
-        for cell, last_tick in self._passable_belief.items():
-            steps_unseen = max(0, tick - last_tick)
-            if ttl.expired(steps_unseen=steps_unseen):
-                expired.append(cell)
-            else:
-                accumulated.add(cell)
-        for cell in expired:
-            del self._passable_belief[cell]
-        return accumulated
+        return set(self._passable_belief)
 
     def _find_object_by_color_type(self, sample: WorldModelSample, params) -> None:
         self._ensure_parsed_grid(sample)

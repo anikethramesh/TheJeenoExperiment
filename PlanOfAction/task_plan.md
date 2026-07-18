@@ -29,11 +29,13 @@ architecture object only when a red-bar test exposes a real representational gap
 
 Current phase: **Phase 13B - Partial observability and evidence-governed execution**.
 
-Current work item: **13B.5n - LLM Semantic-Normalization Layer (strict IR, Gate G slice 1)**
-is complete; **13B.6 - Mission Termination And Action Outcomes** is next and remains queued.
+Current work item: **13B.7 - Bounded Evidence Gathering And Deterministic Meta-Primitives** is
+active. Its persistent-representation and bounded-recovery foundation is implemented; the
+general evidence-gathering meta-primitives remain.
 
-Current work status: **13B.5n implemented and accepted (2026-07-14); 13B.6 remains at the
-red-bar/design stage and no production work on it has started.**
+Current work status: **13B.6 complete; 13B.7 foundation implemented and accepted;
+the behavior/architecture qualification correction landed 2026-07-14, with the remainder of
+13B.7 still in progress.**
 
 **13B.5n decision (operator, 2026-07-14):** semantic normalization is the LLM's job — the
 repeated silent-loss incidents all traced to regex interpreting meaning it was never entitled to.
@@ -62,6 +64,16 @@ Live gpt-4o-mini measurement: **4/14 requests retried (28.6%)**, **1/14 terminal
 rejections**, **18 transport attempts**, and **2/14 selection errors (14.3%)**. This is the
 accepted `TECH-DEBT(llm-normalization-quality)` measurement, not a release regression.
 
+**Atomic-motor contract correction (2026-07-14):** the live failure `turn left` exposed two
+schema-advertised encodings for the same behavior: `motor_command` and a one-step
+`motor_sequence`. The model emitted a hybrid and correctly hit reject→retry→clarify, but both
+attempts failed. `motor_command` is now retired from the LLM and runtime intent vocabulary;
+atomic and compound direct actions both use non-empty typed `motor_steps`. The deterministic
+compiler, request planner, dispatch, raw-motor ticket path, fake transports, and evals use that
+same IR. Red bars prove the observed hybrid rejects, two rejected attempts cause zero substrate
+actuation, a corrected retry executes exactly once, and all six actuating direct-action enums are
+covered by the live fixture set.
+
 **Ordering rationale:** 13B.6 adds new typed shapes (termination policies, interrupt conditions,
 action outcomes); landing them on the loose IR would breed the same scattered defensive parsing
 the 2026-07 incidents came from. Strict IR first; 13B.6 types are born canonical. 13B.6 gains a
@@ -74,6 +86,123 @@ The **13B.5t target-identity spike (F13)** was inserted and completed before 13B
 threads the chosen object's identity through to Sense instead of re-describing it in words, so
 description-identical objects (colourless AI2-THOR-style targets) ground the object the kernel
 actually chose. See the 13B.5t record below.
+
+**13B.6 completion (2026-07-14):** conditional missions now carry a strict typed termination
+policy with claim predicates, normalized action outcomes, and bounded runtime/step limits.
+Fresh successful evidence wins before actuation; substrate-owned preflight can reject an action
+without calling the environment; post-action effects normalize movement, orientation, object
+state, inventory, environment termination/truncation, and controller failure. `blocked` is an
+interrupt unless the operator explicitly names the wall as a successful exit. Conditional
+missions are executable inside sequences via `conditional_mission_execute`; partial/full
+observability and deterministic/LLM construction parity are covered. Acceptance: **430 pytest
+passed + 12 subtests**, **84/84 deterministic evals**. Final gpt-4o-mini measurement on the
+hardened schema: **7/14 requests retried (50%)**, **6/14 terminal schema rejections**, **21
+transport attempts**, and **7/14 selection errors (50%; six missed calls, one wrong tool)**.
+This volatile live score is the accepted `TECH-DEBT(llm-normalization-quality)` signal, not a
+kernel regression.
+
+**13B.6 direct-ingress correction (2026-07-15):** the runtime half was already the right
+architecture (`MissionContract` → readiness → `ExecutionTicket` → Cortex/Sense/Spine), but the
+compiler half still forced conditional missions through the catch-all `OperatorIntent`. That
+duplicated action, steering, capability, termination, and interrupt fields and caused the live
+model to emit invalid hybrids such as a conditional intent with `motor_steps`. Conditional
+missions now have a separate one-call compiler tool, `submit_mission_contract`, whose strict
+`MissionContractRequest` contains only semantic choices: mission kind, typed action, optional
+target, successful claim/action exits, finite limits, confidence, and reason. Trusted code closes
+the exhaustive interrupt policy, derives exact manifest handles, assigns the mission id, attaches
+the validated procedure, builds readiness directly, and issues the existing authority ticket.
+The legacy `conditional_sense_motor` intent, broad-schema action/count/policy fields, planner
+branch, dispatch branch, and MissionCortex adapter were deleted. Static gates prove the detour is
+absent and the two schemas are disjoint; parser-level closed-key validation prevents fake/custom
+transports from bypassing the JSON-schema boundary. Offline acceptance is **458 pytest + 12
+subtests** and **86/86 evals**. The first operator-local OpenRouter attempt on 2026-07-17 was not a
+model measurement: all 20 cases were rejected by the provider before inference because
+`uniqueItems` is unsupported in a function schema. The harness correctly classified the run as
+infrastructure-only and wrote neither baseline nor history. A captured red bar now forbids that
+provider-rejected keyword; the tool schema omits it while `MissionContractRequest.from_dict`
+continues to reject duplicate successful outcomes. The corrected run then reached the model on
+all 20 cases and wrote the direct-slice artifact/history: **5 retries (25%)**, **2 terminal schema
+rejections**, **25 attempts**, and **12/20 conformance errors (60%; nine missed calls, three wrong
+tools)**. Both target-visible conditional missions passed; both wall-exit paraphrases chose the
+wrong tool. This is a valid failed model qualification, not an infrastructure or kernel failure.
+
+**13B.6 terminal-reporting and behavioral-eval correction (2026-07-18):** the seed-8 yellow-door
+transcript proved that execution completed correctly but the console presented the last action's
+`running` report as though it were the mission result, then forwarded a blank prompt to the LLM,
+which printed unrelated persistent delivery-target memory. Red bars now require the terminal
+`MissionOutcome` to be authoritative in the response, label the subordinate action report as
+`last_action_status`, keep the mission target distinct from durable delivery memory, and treat
+blank input as no turn with zero compiler calls. A new offline substrate behavior eval executes
+the exact seed-8 geometry, fresh-initial zero-actuation success, partial/full wall success, bounded
+action count, target-memory separation, and blank-input isolation. The live observer now scores
+structured target, terminal status/reason/condition, action bound, and truthful response text.
+Its first stricter run exposed and invalidated a generic-seed fixture mismatch; the corrected
+authored episode proves both blue-door paraphrases succeed after exactly one action. Current
+acceptance: **465 pytest + 12 subtests**, **87/87 offline evals**. Current healthy live result:
+**7 retries (35%)**, **3 terminal schema rejections**, **27 attempts**, and **14/20 conformance
+errors (70%; ten missed calls, four wrong tools)**; both visible-target cases pass the full
+structured behavior oracle, while both wall paraphrases still select the wrong semantics.
+
+**13B.6 MissionPlan normalization correction (2026-07-18):** the compound request `turn left,
+go straight three times, tell me what you see. If you see multiple doors, go to the closest one`
+exposed the remaining representational gap: the compiler could choose one intent or emit raw
+`sequence_instruction` strings, but could not express an observation-dependent continuation.
+The semantic compiler now emits a strict bounded `MissionPlanRequest` control-flow graph whose
+typed nodes are `act | observe | report | branch | select | invoke`; trusted MissionCortex code
+materializes it into `MissionContract.control_flow`, derives capability closure from the active
+`PlanningSemantics`, and sends it through readiness and authority before a deterministic runtime
+interpreter executes it. Graph validation rejects wrong-kind payloads, dangling/unreachable
+nodes, undefined or multiply-produced bindings, and dataflow consumption before production.
+Visible observation bindings carry their observation tick; selection refuses a stale binding.
+Typed task invocation carries the selected `target_ref` directly and does not reconstruct task
+meaning by parsing prose. The graph interpreter performs no semantic recompilation; existing JIT
+template prewarm may still compile primitive templates before a rendered child procedure runs.
+
+The provider boundary advertises three narrow result tools (`submit_operator_intent`,
+`submit_mission_contract`, `submit_mission_plan`) but sets `parallel_tool_calls=false`, so one
+utterance yields exactly one typed semantic result. A first single-wrapper experiment was
+rejected after the live red bar showed that gpt-4o-mini populated several nullable payload
+branches at once; splitting the schemas while forbidding parallel calls preserved the one-result
+contract and reduced ambiguity. The 20-case lane now replaces the legacy query-tail cases with
+three authored control-flow paraphrases and executes every case through production behavior.
+The exact triggering utterance passes selection, architecture, dispatch, exact motor-prefix, and
+report oracles; seed 8 then truthfully refuses to guess because red and blue doors tie under the
+declared Manhattan metric. Current acceptance: **475 pytest + 12 subtests**, **88/88 offline
+evals**. Final gpt-4o-mini measurement: **9 retries (45%)**, **7 terminal schema rejections**,
+**29 transport attempts**, and **9/20 conformance errors (45%; eight missed calls, one wrong
+tool)**. The exact prompt passes end-to-end; two control-flow paraphrases fail closed because the
+model violates the strict report-node contract. This remains the measured
+`TECH-DEBT(llm-normalization-quality)` signal, not permission to weaken the IR.
+
+**13B.6 composable-contract correction (2026-07-18):** the next live transcript exposed a
+smaller but load-bearing hole in that graph: `MissionContractRequest` could express “act until
+evidence” but not what happened afterwards, while `MissionPlanRequest` could express the
+continuation but had no node that could execute the bounded contract. This allowed the compiler
+to truncate `turn left twice -> move until purple is visible -> go to it` into a finite motor
+sequence, and to truncate `move until yellow is visible -> go to it` into a mission that stopped
+at visibility. `MissionPlan` now has a strict typed `mission` node embedding the existing
+`MissionContractRequest`; readiness expands that node into its sensing/action/task capability
+closure, authority issues a child ticket for the contract, fresh `target_object` identity becomes
+the node's typed binding, and the following `invoke` consumes that identity without parsing
+language. A failed/interrupted child mission terminates the parent and cannot fall through to the
+continuation. Selector ties are now `candidate_choice` / `needs_clarification`, not
+`RuntimeError` / `MISSION FAILED`, and bound observations render as objects rather than Python
+dictionary reprs.
+
+The compiler boundary now rejects a narrow `MissionContractRequest` for a structurally
+multi-clause utterance and retries as a plan; a structurally multi-clause `motor_sequence` must
+also pass the existing fully-explained motor-clause recognizer. These are fail-loud structural
+coverage checks only: they do not interpret a clause's meaning, and single-clause typed motor
+synonyms remain LLM-owned. The 20-case live lane keeps its 40-attempt cap and now contains four
+composed-contract cases, including both triggering utterances. One intermediate run emitted and
+executed both prefixed composed missions correctly (the scorer was then corrected to accept
+equivalent split action nodes and arbitrary private binding names), demonstrating that the typed
+path works end-to-end. The final gpt-4o-mini measurement was **9 retries (45%)**, **8 terminal
+schema rejections**, **29 attempts**, and **10/20 conformance errors (50%; nine missed calls, one
+wrong tool)**; all four composed cases failed closed after retry in that stochastic run. This is
+not live-model qualification: the architecture and safety failure are fixed, while reliable
+normalization still requires a stronger model or the full Gate G planner. Acceptance is **484
+pytest + 12 subtests** and **88/88 offline evals**.
 
 ### Progress Ledger
 
@@ -88,8 +217,9 @@ actually chose. See the 13B.5t record below.
 | Pulled-forward Phase 14 object slice | **complete** | context-driven object routing with exact manifest authority |
 | 13B.5t (F13) | **complete** | chosen-target identity threaded Cortex→Sense via `target_ref`; description-identical objects disambiguated |
 | 13B.5n | **complete** | typed motor IR, closed status/manifest handle policy, downstream parses deleted, AST boundary green; live retry rate 28.6% |
-| 13B.6 | **queued after 13B.5n** | design and required red bars defined (+ conditional-in-sequence example); production changes not started |
-| 13B.7 | **queued** | bounded evidence gathering and deterministic meta-primitives |
+| 13B.6 | **complete** | typed policy/outcomes plus strict `MissionPlan` graphs with composable bounded `MissionContract` nodes; current gate 484 pytest + 12 subtests, 88/88 evals |
+| 13B.7 | **in progress** | persistent opaque mission beliefs, substrate-owned topology validity, and typed bounded recovery landed; general meta-primitives remain |
+| Live behavior/architecture qualification | **implemented; gpt-4o-mini qualification failed** | current structured 20-case run: healthy harness, 9 retries, 8 terminal schema rejections, 29 attempts, and 10/20 conformance failures; all four composed cases failed closed; artifact/history recorded |
 | 13C | **queued** | curriculum, scoped reuse, and MTBCI |
 
 Completed in Phase 13:
@@ -106,6 +236,8 @@ Completed in Phase 13:
   `go straight until you see a blue door`.
 - **13B.5n:** LLM-owned semantic normalization with strict typed motor steps, manifest-bound
   handles, reject→retry→clarify, and no downstream motor parsing.
+- **13B.6:** typed mission termination policies, substrate-owned action preflight, normalized
+  action outcomes/effects, and composable conditional mission sequence steps.
 
 The 13B.1 freshness work has since been connected to the live hot path:
 
@@ -155,35 +287,61 @@ Pulled-forward Phase 14 object-parametric slice:
 Last verified against the current Phase 13B hot path, including object-parametric routing and
 claim decay:
 
-- `python evals/eval_master.py`: **82/82** (offline; includes the understanding lane)
+- `python evals/eval_master.py`: **88/88** (offline; includes the understanding, mission
+  termination, and persistent-representation lanes)
 - `python evals/eval_master.py --suite orpi`: **10/10**
 - `python evals/eval_master.py --suite cleanup`: **30/30**
-- `python evals/eval_master.py --suite llm_path`: **7/7**
+- `python evals/eval_master.py --suite llm_path`: **8/8**
 - `python evals/eval_master.py --suite live_llm`: **2 scripts** when a live backend is configured;
-  the selection lane is report-only for model errors and fails only on harness/transport failure
-- `python -m pytest -q tests`: **397 passed**, 1 warning, 12 subtests passed (includes the
-  eval-lane red bars and the 13B.5t target-identity red bar)
+  the selection lane fails on selection, architecture, rejected-output, dispatch, or observed
+  behavior errors as well as harness/transport failure
+- `python -m pytest -q tests`: **465 passed**, 1 warning, 12 subtests passed (includes the
+  exact atomic-hybrid incident, zero-actuation safety bar, live-contract mutation bars, 13B.6
+  termination bars, and 13B.7 persistent-representation/recovery bars)
 
 The deterministic gate runs without the live LLM key. The `live_llm` lane is opt-in and is not
-part of the offline release gate.
+part of the offline release gate. The corrected operator-run 20-case OpenRouter lane on 2026-07-15
+had healthy infrastructure but failed model qualification: **9 retries (45%)**, **5 terminal
+schema rejections**, **29 attempts**, and **9/20 conformance errors (45%)**. Selection,
+architecture, behavior, and union totals all equal nine, proving the observer no longer adds
+test-double failures. The deterministic contract probe also fails if a fixture-mismatched or stale
+artifact presents itself as current qualification.
+
+The current direct-mission-tool-routing run on 2026-07-17 also had healthy infrastructure and
+wrote its artifact/history: **5 retries (25%)**, **2 terminal schema rejections**, **25 attempts**,
+and **12/20 conformance errors (60%)**. The decomposition is nine missed calls and three wrong
+tools. Architecture and observed-behavior totals are ten each; their union with selection errors
+is twelve. Crucially, both target-visible conditional missions passed through the new narrow
+mission ingress. The remaining conditional failures are the two wall-exit paraphrases choosing
+the general operator tool, alongside compound/sequence, scene-query, and bare-action model errors.
+
+The 2026-07-18 structured-behavior rerun supersedes that result for current qualification. One
+intermediate run was invalidated because the target-visible cases used an unsuitable generic
+seed-0 episode, where straight motion correctly reached a wall before the blue target became
+visible. In the authored seed-8 episode, both blue-door paraphrases now complete after exactly one
+action with matching target and terminal evidence. The healthy 20-case run recorded **7 retries
+(35%)**, **3 terminal schema rejections**, **27 attempts**, and **14/20 conformance errors (70%)**.
+The visible-target family is fully green under the stronger observer; gpt-4o-mini still fails
+overall qualification, including both wall-exit paraphrases.
 
 ## Immediate Next Work
 
 ### 13B.6 - Mission Termination And Action Outcomes
 
-Status: **in progress at the red-bar/design stage; production implementation not started**.
+Status: **complete (2026-07-14)**.
 
-The 13B.5 contract has one string `success_condition` plus task parameters such as
-`stop_claim=target_visible`. Wall handling is currently narrower: after a movement attempt,
-Cortex compares the new pose with the previous pose and reports `no_progress`.
+Before this slice, the 13B.5 contract had one string `success_condition` plus task parameters
+such as `stop_claim=target_visible`. Wall handling was narrower: after a movement attempt,
+Cortex compared the new pose with the previous pose and reported `no_progress`.
 
-The 2026-07-10 eval-architecture investigation sharpened this boundary: guarded motion already
-exists, but `target_visible` is the only wired evidence predicate. There is no wall-reached or
-forward-blocked sense claim. Therefore “go forward until you reach the wall” is correctly scored
-as abstention/clarification until this slice lands; treating it as unconditional motion is a
-spurious selection. See [eval_architecture_correction.md](eval_architecture_correction.md).
+The 2026-07-10 eval-architecture investigation sharpened this boundary: guarded motion existed,
+but `target_visible` was the only wired evidence predicate and there was no normalized
+wall-reached/forward-blocked outcome. Therefore “go forward until you reach the wall” was
+correctly scored as abstention/clarification before this slice. It is now an executable
+conditional mission whose explicit `blocked` outcome means success. See
+[eval_architecture_correction.md](eval_architecture_correction.md).
 
-That behavior is finite, but it is not the general contract we need:
+That behavior was finite, but it was not the general contract needed:
 
 - success and interruption are different concepts;
 - `ExecutionContract.stop_conditions` are descriptive and are not evaluated by Spine;
@@ -203,7 +361,7 @@ Target semantics:
 6. Normalize the action outcome and verify its expected effects.
 7. Repeat or terminate with an explicit typed result.
 
-Likely schema responsibilities:
+Implemented schema responsibilities:
 
 - a typed mission termination policy;
 - typed claim predicates for successful exits;
@@ -211,7 +369,8 @@ Likely schema responsibilities:
 - substrate-owned action preflight;
 - action-specific expected effects and normalized outcomes.
 
-Exact class names are not frozen until the red bars prove the smallest useful shape.
+The red bars froze the smallest useful shape as `MissionTerminationPolicy`, `ClaimPredicate`,
+`ActionPreflight`, `ActionOutcome`, and `MissionOutcome`.
 
 Required examples:
 
@@ -244,9 +403,72 @@ Red bars before production edits:
 - partial and full observability produce equivalent terminal semantics;
 - deterministic and LLM routes construct equivalent contracts.
 
+Acceptance record:
+
+- success predicates are evaluated from fresh evidence before action and initial success causes
+  zero actuation;
+- visible preflight rejection occurs before environment actuation, while post-action block,
+  missing effect, environment termination/truncation, controller failure, budget, runtime, and
+  operator cancellation each have typed outcomes;
+- outcome policies are exhaustive: every non-`executed` action outcome is classified exactly
+  once as success or interrupt, and `executed` cannot itself terminate a mission;
+- non-motion actions verify their own object/inventory effects and do not inherit pose-based
+  `no_progress` inference;
+- explicit wall exits work under both partial and full observability;
+- deterministic and LLM paths construct equivalent policies;
+- “turn left twice and go straight till you see a yellow door” executes the conditional mission
+  as a sequence step;
+- `python -m pytest -q tests`: **430 passed**, 1 warning, 12 subtests passed;
+- `python evals/eval_master.py`: **84/84 passed**;
+- final live selection lane: **7 retries / 14 cases (50%)**, **6 terminal schema rejections**,
+  **21 transport attempts**, **7/14 errors** (six missed calls, one wrong tool). The append-only
+  history captures the run; variance remains the accepted LLM-normalization-quality debt.
+
+Direct-ingress addendum (2026-07-15): `MissionContractRequest` is now a distinct narrow compiler
+output selected by `submit_mission_contract`; `MissionCortex.plan_mission_contract` materializes
+the executable contract and `build_mission_request_plan` constructs readiness without an
+`OperatorIntent` intermediary. Capability handles and exhaustive interrupts are deterministic
+closure, not model-authored duplication. The legacy conditional intent route is absent from
+production code and guarded by static/schema/parser red bars. Offline re-acceptance: **458 pytest
+and 12 subtests, 86/86 evals**. The first operator-local live attempt (2026-07-17) reached
+OpenRouter, but the provider rejected every request before inference because the mission tool
+schema used unsupported `uniqueItems`. The lane correctly treated this as infrastructure failure
+and did not write its artifact or history. Red-bar coverage now excludes that keyword from the
+provider schema while preserving duplicate rejection in the local parser. Corrected live
+remeasurement then completed with healthy infrastructure: **5 retries**, **2 terminal schema
+rejections**, **25 attempts**, and **12/20 conformance errors**. The artifact and append-only
+history were written; gpt-4o-mini still does not qualify.
+
 ### 13B.7 - Bounded Evidence Gathering And Deterministic Meta-Primitives
 
-Status: **planned after 13B.6**.
+Status: **in progress; persistent-representation foundation landed 2026-07-14**.
+
+The first live pressure case was MiniGrid-GoToDoor-16x16 seed 8: after the blue door left the
+field of view, the observation claim and the independently Sense-owned passability cache both
+aged out under the same 16-step TTL. Cortex then dropped `target_location`, treated
+`no_path_found` as an unhandled report, and fell back to repeated turning. The existing unit test
+even encoded that behavior as correct.
+
+The red bars now enforce the missing separation:
+
+- a transient observation may honestly decay to `unknown` without erasing a procedure-declared
+  mission belief;
+- retained claim values are opaque to Cortex, demonstrated with both MiniGrid target state and
+  an AI2-THOR-style `inside(mug, cabinet)` relation;
+- procedure `retained_claims` must exactly match the task semantics record, so an LLM cannot mint
+  retention policy;
+- MiniGrid owns the validity of its static topology: cells persist until contradictory substrate
+  evidence or episode reset, while dynamic substrates may declare different invalidation rules;
+- a substrate may return a typed `EvidenceAcquisitionPlan`; Cortex authorizes its typed actions,
+  counts them, and terminates with `evidence_unavailable` at the declared bound rather than
+  spinning;
+- ordinary failed execution reports now close the task unless they carry such an authorized
+  recovery plan.
+
+Acceptance for this foundation: the original target observation becomes `unknown` while its
+mission belief remains usable; recovery is bounded in the deterministic architecture probe; the
+seed-8 post-movement reproduction reaches the blue door in 7 loops; **434 pytest + 12 subtests**
+and **85/85 evals** pass. This does not complete the broader 13B.7 scope below.
 
 Add `search_allowed` procedures that may choose evidence-gathering actions only when the operator
 grants that scope. Initial deterministic meta-primitives remain:
@@ -302,9 +524,8 @@ Status: **planned after 13B**.
 | 12 | complete | MiniGrid ORPI v0.1 contract/manifest/procedure/trace boundary |
 | 12D | complete | ORPI consolidation, labelled-episode completion, coupling audit |
 | 13A | complete | steerable cognition core and supporting cleanup |
-| 13B.1-13B.5 | complete | partial observability, evidence readiness, LLM parity, conditional mission execution |
-| 13B.6 | next | typed mission termination and action outcomes |
-| 13B.7 | planned | bounded evidence gathering and deterministic meta-primitives |
+| 13B.1-13B.6 | complete | partial observability, evidence readiness, LLM parity, conditional execution, typed termination and action outcomes |
+| 13B.7 | active | persistent representation/bounded recovery foundation landed; general meta-primitives remain |
 | 13C | planned | curriculum, scoped reuse, MTBCI |
 | 14 | later | remaining cheap substrate-leak removal and AI2-THOR spike |
 | 15 | later | committed second-substrate port and ORPI v1 freeze |
@@ -857,7 +1078,7 @@ kernel first. `StationRuntime` is the seed of that kernel, not merely a collabor
 
 ## Phase 13B - Partial Observability And Evidence-Governed Execution
 
-Status: **in progress; 13B.1-13B.5 complete, 13B.6 active**.
+Status: **in progress; 13B.1-13B.6 complete, 13B.7 active**.
 
 ### 13B.1 - Claim Freshness
 
@@ -1122,8 +1343,8 @@ a fixed search/spin loop and luck.
 
 **Implemented flow:**
 
-1. compile `conditional_sense_motor`;
-2. `MissionCortex` builds a `MissionContract` with procedure, target/action/stop parameters, and
+1. compile a narrow `MissionContractRequest` through `submit_mission_contract`;
+2. `MissionCortex` materializes a `MissionContract` with procedure, target/action/stop parameters, and
    exact capabilities;
 3. readiness validates sense, action, and task handles;
 4. `ExecutionTicket` admits the approved mission;
@@ -1318,6 +1539,84 @@ one wrong-tool compound motor choice and the terminal conditional-motor rejectio
 and append-only history now persist retry count/rate, terminal rejections, and actual attempts;
 infrastructure-failed runs no longer write a false live measurement.
 
+### Live Behavior And Architecture Qualification Correction (2026-07-14)
+
+Status: **implemented; corrected live measurement recorded — gpt-4o-mini failed qualification**.
+
+The triggering red bar was the exact live utterance `turn left`: gpt-4o-mini emitted
+`intent_type=motor_command` with typed `motor_steps`, the strict cross-field validator rejected
+both attempts, and the station correctly refused to actuate. Existing tests missed it because
+fake transports authored ideal payloads and the live lane had no atomic-action fixtures. The live
+artifact had already caught the same hybrid class for a compound request, but the lane's pass
+metric intentionally ignored model behavior and gated only harness health. Thus a user-visible
+failure could coexist with a green command.
+
+Correction, red-bar-first:
+
+- one canonical direct-motor representation: atomic and compound actions are both typed
+  `motor_sequence`; the duplicate `motor_command` intent is absent from the schema, supported
+  vocabulary, prompt, planner, and dispatch;
+- exact end-to-end safety/behavior bars: legacy hybrid rejection, retry feedback, zero actuation
+  after two rejected emissions, exactly one orientation change after a corrected retry, raw-motor
+  ticket issuance, exact action list, and executable readiness;
+- the live corpus grew from 14 to 20 cases while retaining the hard 40-attempt ceiling. Six
+  atomic families cover `turn_left`, `turn_right`, `move_forward`, `pickup`, `drop`, and `toggle`;
+- every live case has an authored behavior oracle. Accepted live intents run through production
+  `TurnOrchestrator.dispatch` and `execute_command` in an isolated MiniGrid session; the scorer
+  compares command kind, response contract where relevant, and exact motor actions;
+- motor cases also carry an architecture oracle forbidding legacy action/count fields and
+  free-text steps. Mutation tests prove a wrong action and a legacy hybrid both turn red;
+- the lane now passes on `selection_behavior_gate_ok`, requiring zero conformance errors and zero
+  terminal schema rejections. Harness health remains separately reported but cannot mask semantic
+  or behavioral failure. Valid stochastic runs still append trend history, including selection,
+  architecture, behavior, conformance, retry, and rejection counts.
+
+The first operator-run live measurement had healthy infrastructure: **7/20 retries (35%)**, **5
+terminal schema rejections**, **27 transport attempts**, and **10/20 model-selection errors**
+(eight missed calls, two wrong tools). Its reported **13/20 conformance errors is invalid**: the
+behavior observer read only `last_result`, so it omitted earlier actions from correct compound
+sequences, and it executed heterogeneous child phrases through a deterministic Smoke compiler.
+Red bars now require all actions to accumulate across sub-results. Each behavior oracle declares
+`observation_level=execution|dispatch`; heterogeneous sequences stop at production dispatch, while
+atomic/compound motor, query, and conditional cases execute in isolation. The invalidation is an
+append-only history record, not a history rewrite; the corrected run below supersedes it.
+
+**Corrected live measurement (2026-07-15):** harness and lifted-representation premise passed;
+the baseline/history write succeeded; the behavior gate correctly failed. gpt-4o-mini made **9
+retries (45%)**, **5 terminal schema rejections**, and **29 transport attempts**. Exactly **9/20
+cases failed** at every reported level: selection errors = architecture violations = behavior
+errors = conformance union = 9. The failures were one all-motor sequence emitted as free-text
+`sequence_instruction`, one mixed-sequence schema rejection, all four conditional-mission
+paraphrases rejected after retry, and bare `pickup`/`drop`/`toggle` misclassified. The eleven
+passing cases include all four scene queries, atomic left/right/forward, two compound-motor
+paraphrases, and two heterogeneous query-tail paraphrases. This is a clean measurement of
+`TECH-DEBT(llm-normalization-quality)`: the kernel and deterministic gates remain green, while the
+incumbent model does not qualify under the enforced contract. The next quality decision is a
+stronger normalizer model or full Gate G, not weakening the schema or laundering failures through
+regex fallback.
+
+**Direct-mission-tool-routing measurement (2026-07-17):** the first operator-local attempt was
+invalid because OpenAI rejected the mission function schema's unsupported `uniqueItems` before
+inference. The harness reported infrastructure failure and correctly wrote nothing. After a
+red-bar-first compatibility fix, all 20 cases reached the backend and the valid run wrote the
+artifact/history: **5 retries (25%)**, **2 terminal schema rejections**, **25 transport attempts**,
+and **12/20 conformance errors (60%; nine missed calls, three wrong tools)**. Both blue-door
+conditional cases passed through `submit_mission_contract`; both wall-exit cases selected the
+wrong tool. The remaining misses were three compound motors, all three query-tail sequences, one
+scene query, `pickup`, and `drop`; bare `toggle` was the third wrong-tool case. This confirms the
+new mission ingress works while preserving the broader `TECH-DEBT(llm-normalization-quality)`
+failure signal.
+
+**Structured mission-behavior correction (2026-07-18):** conditional behavior is no longer
+credited merely because dispatch produced `conditional_mission_execute`. The observer requires
+the expected target, `task_complete`, terminal status/reason/condition, bounded action count, and
+truthful response fields; mutation coverage kills the exact stale
+`final_report_status=running` output. The dedicated offline substrate eval pins the seed-8 yellow
+target separately from the red delivery target and covers initial success, blank input, and
+partial/full wall exits. The current live artifact records **14/20 conformance failures**, but
+both visible-target cases now pass the complete structured oracle after one move. This separates
+working 13B.6 execution from the remaining LLM selection failures.
+
 ### Motor-Clause Semantic Preservation Fix (2026-07-04)
 
 **Pressure:** live transcript — "turn left and go straight twice. then tell me what do you see"
@@ -1341,20 +1640,26 @@ designs, red bars, and findings live in
 [eval_architecture_correction.md](eval_architecture_correction.md).
 
 The manifest now records `bin=test|eval` for every script, and `eval_master.py --bin` filters
-orthogonally to suites. The current 84 scripts partition into 78 tests and 6 evals after the
+orthogonally to suites. The current 88 scripts partition into 81 tests and 7 evals after the
 representation proto-evals and both new lanes are included.
 
 The offline understanding lane compares claims with read-only substrate truth and passes at 1.0
 accuracy/coverage with correct freshness transitions and durable-claim safety. Its three lie
 injections turn the intended metrics red.
 
-Gate G is **NO**: the live compiler receives a prose manifest and emits one `OperatorIntent`; it is
-not an ORPI tool caller. The report-only selection lane is consequently labelled
-`incumbent-prompt-adherence (pre-ORPI-tool-routing)`. Its first genuine live run used 13 calls lifted
+Full Gate G remains **NO**, but the 13B.6 correction now has three provider-native narrow result
+schemas: `submit_operator_intent`, `submit_mission_contract`, and `submit_mission_plan`.
+`parallel_tool_calls=false` makes the semantic result singular. The compiler still receives a
+prose manifest rather than one provider tool per ORPI primitive, so this is not full ORPI-derived
+tool routing. The selection lane is consequently labelled
+`single-result typed MissionPlan control-flow routing`.
+Its earlier 13-case prototype used calls lifted
 from the passing understanding fixture and measured 7/13 errors (53.8%): 1 wrong tool, 2 wrong
 arguments, 2 spurious calls, and 2 missed calls. The committed JSON artifact is
-`evals/baselines/selection_fidelity.json`; model/schema selection errors are measured, while only
-fixture or transport failures fail the harness.
+`evals/baselines/selection_fidelity.json`. Historically this was report-only for model/schema
+errors; the 2026-07-14 behavior-qualification correction superseded that pass policy. The current
+20-case lane includes atomic, conditional, and authored control-flow behavior. Its 2026-07-18
+valid failed qualification is recorded above; the full Gate G decision remains open.
 
 Read-only finding: `SmokeTestCompiler` is a competing regex semantic parser, not merely a
 degraded-mode selector. Its pins remain valid fallback-route tests, but cannot stand in for
@@ -1506,9 +1811,8 @@ documentation rule is now:
 ## Known Limitations
 
 - MiniGrid is the only ORPI-conformant substrate.
-- Mission termination is only partially typed; 13B.6 owns the general model.
-- Registry preconditions and validation hooks are not yet a universal executable preflight
-  mechanism.
+- Mission termination and substrate action preflight are typed for the current conditional
+  mission path; wider cross-task reuse will continue as new mission families are added.
 - `search_allowed` does not yet construct bounded evidence-gathering behavior.
 - Legacy compatibility names such as `ranked_scene_doors`, `ranked_doors`, and `other_door`
   remain even though runtime object routing is context-driven; Phase 14 owns their migration.

@@ -50,8 +50,6 @@ def _base_intent_payload() -> dict[str, Any]:
         "concept_steps": None,
         "utterance_steps": None,
         "motor_steps": None,
-        "action_name": None,
-        "repeat_count": None,
         "mission_steps": None,
         "selection_objective": None,
         "steering_directive": None,
@@ -63,14 +61,11 @@ def _mixed_sequence_payload() -> dict[str, Any]:
 
 
 def _motor_step_payload() -> dict[str, Any]:
-    # A real LLM compiling the bare step "turn right" returns a motor command, not
-    # a sequence. (The task step "go to the red door" resolves deterministically and
-    # never reaches the compiler.)
+    # Atomic and compound motor requests share the same typed representation.
     return {
         **_base_intent_payload(),
-        "intent_type": "motor_command",
-        "action_name": "turn_right",
-        "repeat_count": 1,
+        "intent_type": "motor_sequence",
+        "motor_steps": [{"action": "turn_right", "count": 1}],
         "reason": "single motor action",
     }
 
@@ -112,7 +107,7 @@ def main() -> int:
         ),
         "motor_step_executed_with_authority": "MOTOR COMPLETE" in response,
         "task_step_executed": ("RUN COMPLETE" in response or "TASK COMPLETE" in response),
-        "not_collapsed_to_motor_sequence": "MOTOR SEQUENCE" not in response,
+        "heterogeneous_sequence_preserved": "PROCEDURE COMPLETE" in response,
     }
     details = {
         "response_first_line": response.splitlines()[0] if response else "",

@@ -105,8 +105,6 @@ def main() -> int:
         "concept_steps": None,
         "utterance_steps": None,
         "motor_steps": None,
-        "action_name": None,
-        "repeat_count": None,
     }
     restored = OperatorIntent.from_dict(raw)
     metrics["schema_roundtrip"] = (
@@ -150,7 +148,7 @@ def main() -> int:
         planning_semantics=default_planning_semantics(),
         registry=CapabilityRegistry.minigrid_default(),
     )
-    conditional_plan = mission_cortex.plan_conditional_evidence_action(
+    conditional_plan = mission_cortex.plan_mission_contract(
         conditional,
         utterance="go straight until you see a blue door",
         active_claims=None,
